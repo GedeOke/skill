@@ -140,7 +140,11 @@ CopilotRemoteAgent/
 │       │   ├── PermissionPolicy.cs
 │       │   └── Tools/
 │       └── UI/
-│           └── TerminalRenderer.cs
+│           ├── TerminalRenderer.cs
+│           ├── PromptInputHandler.cs
+│           ├── DiffPreviewRenderer.cs
+│           ├── SlashCommandRouter.cs
+│           └── ThemePalette.cs
 └── tests/
     ├── Agent.Domain.Tests/
     ├── Agent.Infrastructure.Tests/

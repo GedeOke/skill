@@ -53,6 +53,7 @@ Run a personal AI chat and coding agent CLI on a laptop while delegating LLM acc
 | Security & Guardrails | [05-security-and-guardrails.md](./05-security-and-guardrails.md) | Implementing HTTPS/TLS, certificate pinning, API key auth, `WorkspaceGuard`, permission tiers, and command denylists. |
 | Operations & Roadmap | [06-operations-and-roadmap.md](./06-operations-and-roadmap.md) | Hosting via Task Scheduler (with VS Code) or Windows Service, health checks, single-file CLI builds, and roadmap phases. |
 | Configuration Schema | [07-configuration-schema.md](./07-configuration-schema.md) | Defining `appsettings.json`, `IOptions<T>` bindings, environment variable overrides, and `profiles.json`. |
+| CLI UI/UX Spec | [08-cli-ui-ux.md](./08-cli-ui-ux.md) | Implementing terminal layout, streaming Markdown, slash commands, `@file` mentions, diff approval panels, and non-TTY modes. |
 
 ## Core Architectural Decisions
 
