@@ -1,56 +1,45 @@
 ---
 name: operations-and-roadmap
 scope: deployment-and-delivery
-read_when: Hosting Agent.Server on Windows (Task Scheduler or Windows Service), publishing the laptop CLI binary, or planning implementation phases.
+read_when: Taking the project from 0 to live production (prerequisites, build, packaging, PC hosting, laptop setup, verification checklist, and day-2 operations).
 depends_on: [ARCHITECTURE.md, 02-repository-layer.md, 05-security-and-guardrails.md, 07-configuration-schema.md]
 ---
 
-# 06. Operations (Windows Server Hosting) & Implementation Roadmap
+# 06. End-to-End Runbook (0 to Live Production) & Roadmap
 
-## Prerequisites Before First Run
+## Stage 0: Machine & Toolchain Prerequisites
 
-1. **Copilot Backend on PC (choose one via `appsettings.json`):**
-   - **VS Code Bridge (`ActiveProvider = "VsCodeBridge"`):** VS Code installed and signed in to GitHub Copilot, plus `Agent.VsCodeBridge` extension installed.
-   - **Copilot SDK (`ActiveProvider = "CopilotSdk"`):** GitHub Copilot CLI installed and signed in (`copilot` -> `/login`).
-2. **Self-Signed TLS Certificate & Firewall on PC:** Generate a self-signed `.pfx` certificate with PowerShell (see [07-configuration-schema.md](./07-configuration-schema.md)), set `Server:Tls:CertificatePath` in `appsettings.Local.json`, and allow inbound traffic on `Server:Port` for Domain/Private firewall profiles.
-3. **Optional API Key:** For single-user internal LAN use, set `Auth:Enabled` to `false` in `appsettings.Local.json` (or set `Auth:Enabled` to `true` with a simple `Auth:ApiKey` value in `appsettings.Local.json` and `profiles.json`). No separate environment variables are required.
-4. **NuGet Artifactory Feed:** Reuse the PC's existing global NuGet Artifactory configuration (`%APPDATA%\NuGet\NuGet.Config` or corporate credential provider) so `dotnet restore` works out of the box with no extra Artifactory environment variables. A repo-root `nuget.config` is optional and only needed on machines without global Artifactory setup.
+Verify on the Windows PC before building:
+1. **Runtimes:** .NET 10 SDK (`dotnet --version`) and Node.js (`node -v`, for building `Agent.VsCodeBridge`).
+2. **NuGet Artifactory:** Confirm `dotnet restore` resolves packages via the PC's existing global NuGet Artifactory configuration (`%APPDATA%\NuGet\NuGet.Config` or credential provider). No extra Artifactory environment variables are needed.
+3. **Copilot Backend (choose one via `appsettings.json`):**
+   - **VS Code Bridge (`ActiveProvider = "VsCodeBridge"`, default):** VS Code installed and signed in to GitHub Copilot.
+   - **Copilot SDK (`ActiveProvider = "CopilotSdk"`, optional):** GitHub Copilot CLI installed and signed in (`copilot` -> `/login`).
 
-## Hosting Modes on Windows PC
+## Stage 1: Build & Package All Deliverables (on PC)
 
-### Mode A: User-Session Hosting via Task Scheduler (Required for `VsCodeBridge`, Works Without Local Admin)
-
-Because `vscode.lm` runs inside VS Code's Extension Host, `Agent.Server` and VS Code must run inside your Windows user session:
-1. Publish `Agent.Server` to a user-writable folder (e.g., `%LOCALAPPDATA%\CopilotRemoteAgent\server`).
-2. Create a Windows Task Scheduler task under your own user account:
-   - Trigger: **At log on**
-   - Action: start `Agent.Server.exe`
-   - Settings: **Restart on failure** (every 1 minute, up to 3 attempts), uncheck "Stop the task if it runs longer than 3 days".
-3. Keep VS Code open on the PC (can stay minimized; lock the Windows screen rather than signing out).
-
-### Mode B: Headless Windows Service (Optional, Requires `ActiveProvider = "CopilotSdk"` + Local Admin)
-
-When using `CopilotSdkLlmProvider`, register `builder.Services.AddWindowsService(o => o.ServiceName = "CopilotRemoteAgent")`:
+### 1.1 Build and Install `Agent.VsCodeBridge` Locally (No Marketplace Needed)
 
 ```powershell
-dotnet publish src/Agent.Server -c Release -o C:\Services\CopilotRemoteAgent
-sc.exe create CopilotRemoteAgent binPath="C:\Services\CopilotRemoteAgent\Agent.Server.exe" start=auto
-sc.exe failure CopilotRemoteAgent reset=86400 actions=restart/5000/restart/10000/restart/30000
-sc.exe start CopilotRemoteAgent
+Set-Location src/Agent.VsCodeBridge
+npm install
+npm run compile
+npx @vscode/vsce package -o ../../dist/agent-vscode-bridge.vsix
+code --install-extension ../../dist/agent-vscode-bridge.vsix
 ```
 
-Configure the Windows Service **Log On** account to your Windows user account (not `LocalSystem`) so Copilot CLI can read its stored authentication state.
+Reload VS Code once so the extension activates and listens on `http://127.0.0.1:5155`.
 
-### PC Power & Reliability Checklist
+### 1.2 Publish `Agent.Server` (.NET 10)
 
-- Set Windows Power Plan to **Never** sleep or hibernate when plugged in (display turn-off remains enabled).
-- Run `SessionCleanupWorker` (`BackgroundService`) on the interval from `Server:CleanupIntervalSeconds` to query `ISessionRepository.GetIdleSessionsBeforeAsync(...)` and dispose expired sessions.
-- Expose `GET /health` using `LlmProviderHealthCheck` (verifies active `ILlmProvider` reachability and SQLite connectivity).
-- Write rolling daily logs via Serilog to `Logging:LogDirectory` with retention from `Logging:RetentionDays`.
+```powershell
+dotnet test
+dotnet publish src/Agent.Server -c Release -o "$env:LOCALAPPDATA\CopilotRemoteAgent\server"
+```
 
-## Packaging `Agent.Cli` for the Laptop
+### 1.3 Publish `Agent.Cli` Single-File Binary for Laptop
 
-Publish a single self-contained binary per target OS so the laptop needs no .NET SDK installed:
+Publish one self-contained executable per target laptop OS so the laptop needs no .NET SDK installed:
 
 ```powershell
 # Windows x64 laptop
@@ -63,16 +52,58 @@ dotnet publish src/Agent.Cli -c Release -r osx-arm64 --self-contained true -p:Pu
 dotnet publish src/Agent.Cli -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o dist/linux-x64
 ```
 
-Place the binary in a folder on the laptop's `PATH` and run `agent init` once to create the profile via `JsonClientProfileRepository`.
+## Stage 2: PC Server Provisioning (Go Live on PC)
+
+1. **Generate Self-Signed TLS Certificate:** Run the PowerShell snippet in [07-configuration-schema.md](./07-configuration-schema.md) to create `C:\Certs\copilot-agent.pfx` and copy its `SHA-256 Thumbprint`.
+2. **Write `appsettings.Local.json`:** Place `appsettings.Local.json` in `%LOCALAPPDATA%\CopilotRemoteAgent\server\` with your PC hostname (`Server:Host`), port (`5150`), certificate path/password, `Auth:Enabled` (`false` for single-user trusted LAN, or `true` with `Auth:ApiKey`), and `"ActiveProvider": "VsCodeBridge"`.
+3. **Allow Inbound Port in Windows Firewall (Domain/Private Only):**
+   ```powershell
+   New-NetFirewallRule -DisplayName "CopilotRemoteAgent HTTPS" -Direction Inbound -Protocol TCP -LocalPort 5150 -Profile Domain,Private -Action Allow
+   ```
+4. **Configure Always-On Hosting:**
+   - **Mode A: Task Scheduler (Required for `VsCodeBridge`, works without Local Admin):**
+     Create a Task Scheduler entry under your user account triggered **At log on**, starting `%LOCALAPPDATA%\CopilotRemoteAgent\server\Agent.Server.exe`, with restart-on-failure enabled (1-minute interval) and "Stop the task if it runs longer than 3 days" unchecked. Keep VS Code open (minimized is fine; lock screen instead of signing out).
+   - **Mode B: Headless Windows Service (Optional when `ActiveProvider = "CopilotSdk"` + Local Admin):**
+     Register `builder.Services.AddWindowsService(o => o.ServiceName = "CopilotRemoteAgent")`, install via `sc.exe create` + `sc.exe failure`, and set the service **Log On** account to your Windows user account.
+5. **PC Power Settings:** Set Windows Power Plan to **Never** sleep or hibernate when plugged in (display turn-off remains enabled).
+6. **First-Run Approval:** Trigger one test chat request; click **Allow** once on VS Code's Copilot access dialog for `Agent.VsCodeBridge`.
+
+## Stage 3: Laptop Client Provisioning
+
+1. Copy `dist/win-x64/Agent.Cli.exe` (optionally renamed to `cpa.exe`) to a directory on the laptop's `PATH`.
+2. Run `cpa init` once to create `~/.config/copilot-remote-agent/profiles.json` via `JsonClientProfileRepository`:
+   - `serverUrl`: `https://<your-pc-hostname>:5150/agent-hub`
+   - `pinnedCertThumbprint`: SHA-256 thumbprint printed in Stage 2
+   - `apiKey`: empty if `Auth:Enabled` is `false`, or matching key if enabled
+   - `permissionMode`: `safe`
+
+## Stage 4: Live Production Verification Checklist
+
+Run every check from the laptop terminal before relying on the agent in real repositories:
+
+1. **Health Check:** `curl.exe -k https://<your-pc-hostname>:5150/health` returns `200 OK` (confirms Kestrel, SQLite, and `ILlmProvider` are healthy).
+2. **Chat Streaming:** Run `cpa "reply with OK"` and verify streamed text arrives cleanly.
+3. **Read-Only Tool Execution:** Inside a test folder on the laptop, ask `"list files in this directory"` and confirm `list_directory` returns the laptop's files, not the PC's.
+4. **Write & Diff Approval:** Ask `"create a hello.txt file"` and verify `safe` mode prompts `[Y/n/a]` before writing locally.
+5. **Workspace Jail Guardrail:** Ask `"read C:\Windows\win.ini"` (or `../../secret.txt`) and confirm `WorkspaceGuard` blocks the call and logs `Decision = "blocked"` in `IToolAuditRepository`.
+6. **Cancellation & Reconnect:** Start a long response and press `Ctrl+C` to verify clean turn cancellation; briefly disconnect network and verify automatic SignalR reconnect.
+
+## Stage 5: Day-2 Operations & Maintenance
+
+- **Logs:** Rolling daily Serilog logs at `Logging:LogDirectory` (`%ProgramData%\CopilotRemoteAgent\logs`), 14-day retention.
+- **Database:** SQLite database at `Persistence:SqlitePath` (`%ProgramData%\CopilotRemoteAgent\agent.db`) in WAL mode; back up by copying when idle or via `sqlite3 .backup`.
+- **Session Cleanup:** `SessionCleanupWorker` runs every `Server:CleanupIntervalSeconds` (60s) and disposes sessions idle past `Server:SessionIdleTimeoutMinutes` (5m).
+- **Certificate Renewal:** Renew `copilot-agent.pfx` before the 2-year expiry and update `pinnedCertThumbprint` in `profiles.json`.
+- **Switching Provider Later:** To move from VS Code Bridge to headless Copilot CLI, complete `copilot` `/login` on the PC and change `LlmProvider:ActiveProvider` in `appsettings.Local.json` from `"VsCodeBridge"` to `"CopilotSdk"`.
 
 ## Phased Implementation Roadmap
 
 ### Phase 1: Configuration, Persistence & MVP Chat Streaming
-- Create `CopilotRemoteAgent.slnx` with `Agent.Domain`, `Agent.Shared`, `Agent.Infrastructure`, `Agent.Server`, `Agent.Cli`, and `Agent.VsCodeBridge`.
-- Implement `IOptions<T>` configuration bindings and startup validation (`appsettings.json` + `appsettings.Local.json`).
+- Create `CopilotRemoteAgent.slnx` (`Agent.Domain`, `Agent.Shared`, `Agent.Infrastructure`, `Agent.Server`, `Agent.Cli`) and `src/Agent.VsCodeBridge`.
+- Implement `IOptions<T>` bindings (`appsettings.json` + `appsettings.Local.json`) with startup validation.
 - Implement `ISessionRepository` and `IMessageRepository` (SQLite) plus `IClientProfileRepository` (JSON).
 - Build `Agent.VsCodeBridge` (`vscode.lm` localhost bridge) and `VsCodeLmBridgeProvider`.
-- Wire `ApiKeyMiddleware`, HTTPS Kestrel binding, `AgentHub` streaming, and `Agent.Cli` REPL + one-shot mode.
+- Wire HTTPS Kestrel binding, optional `ApiKeyMiddleware`, `AgentHub` streaming, and `Agent.Cli` REPL + one-shot mode.
 
 ### Phase 2: Read-Only Agent & Workspace Guard
 - Wire tool call forwarding over SignalR (`ExecuteToolAsync`) and `IToolAuditRepository`.
@@ -80,9 +111,9 @@ Place the binary in a folder on the laptop's `PATH` and run `agent init` once to
 - Add unit tests for `WorkspaceGuard` path traversal blocking, options validation, and orchestrator dispatch.
 
 ### Phase 3: Write/Shell Agent & Interactive Permission UI
-- Add `write_file`, `edit_file` (with diff preview), and `run_command` (with timeout + denylist).
+- Add `write_file`, `edit_file` (with unified diff preview), and `run_command` (with timeout + denylist).
 - Build `Spectre.Console` approval prompts (`safe`, `strict`, `yolo` modes) and `Ctrl+C` turn cancellation.
 
-### Phase 4: Optional Copilot SDK Provider, Hardening & Distribution
+### Phase 4: Optional Copilot SDK Provider, Hardening & Production Rollout
 - Add `CopilotSdkLlmProvider` (`GitHub.Copilot.SDK` + `AvailableTools` allowlist) selectable via `appsettings.json`.
-- Configure Task Scheduler / Windows Service hosting, `SessionCleanupWorker`, `LlmProviderHealthCheck`, and single-file CLI packaging.
+- Execute Stages 1 to 4 above (Task Scheduler / Windows Service, firewall, `.vsix`, single-file CLI, live verification checklist).

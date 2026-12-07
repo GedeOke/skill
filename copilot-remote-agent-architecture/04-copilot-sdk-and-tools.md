@@ -30,12 +30,13 @@ public interface ILlmProvider
 Use this provider when GitHub Copilot is signed in inside VS Code on the PC and GitHub Copilot CLI is not separately logged in.
 
 ### How It Works
-1. A thin TypeScript extension (`src/Agent.VsCodeBridge`) runs inside VS Code on the PC.
-2. On activation, the extension starts a localhost-only HTTP/SSE server bound strictly to `127.0.0.1:<port>` (configured in `appsettings.json` under `LlmProvider:VsCodeBridge:BaseUrl`) and verifies a local shared secret header (`X-Bridge-Secret`).
-3. When `VsCodeLmBridgeProvider` sends a turn request, the extension calls VS Code's official Language Model API:
-   - `vscode.lm.selectChatModels({ vendor: 'copilot', family: model })`
-   - `model.sendRequest(messages, { tools: toolDefinitions }, token)`
-4. Text fragments stream back to `Agent.Server` over SSE. Tool call parts (`vscode.LanguageModelToolCallPart`) return to `Agent.Server`, which invokes `executeToolAsync` (proxying to the laptop via SignalR), appends the tool result message, and continues the loop until the model finishes without tool calls.
+1. `src/Agent.VsCodeBridge` is a custom, free, in-repo TypeScript VS Code extension (around 100 to 150 lines using Node's built-in `http` module and VS Code's `vscode.lm` API; packaged locally as a `.vsix` with no Marketplace publishing required).
+2. On activation, the extension starts a localhost-only HTTP/SSE server bound strictly to `127.0.0.1:<port>` (configured in `appsettings.json` under `LlmProvider:VsCodeBridge:BaseUrl`). Because it binds only to loopback on the same PC, no extra bridge secret is required.
+3. Localhost HTTP/SSE contract exposed by `Agent.VsCodeBridge`:
+   - `GET /health`: returns `200 OK` with `{ "status": "ok", "copilotAvailable": true }` when at least one `copilot` model is available.
+   - `GET /models`: returns JSON list of model families from `vscode.lm.selectChatModels({ vendor: 'copilot' })`.
+   - `POST /chat/stream`: accepts `{ model, messages, tools }` and returns `text/event-stream` (`data: {"type":"token","delta":"..."}`, `data: {"type":"tool_call","id":"...","name":"...","arguments":{...}}`, `data: {"type":"done"}`).
+4. When `VsCodeLmBridgeProvider` receives a `tool_call` event, `Agent.Server` invokes `executeToolAsync` (proxying to the laptop via SignalR), appends the tool result to the conversation turn, and sends the next `POST /chat/stream` request until the model emits `done` without tool calls.
 
 ### Operational Constraint
 - VS Code must remain open in the Windows user session on the PC. On the first model call, VS Code prompts once to grant the bridge extension access to Copilot.

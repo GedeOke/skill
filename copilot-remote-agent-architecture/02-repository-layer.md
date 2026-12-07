@@ -45,9 +45,12 @@ public sealed record ToolExecutionLog(
 public sealed record ClientProfile(
     string ProfileName,
     string ServerUrl,
-    string ApiKeyEnvVar,      // Store env var name, never plaintext secret in repo
+    string? ApiKey,                 // Optional Bearer key when Server Auth:Enabled is true
+    string? PinnedCertThumbprint,   // Optional SHA-256 thumbprint for self-signed server TLS cert
     string DefaultModel,
-    string PermissionMode);   // "safe", "strict", "yolo"
+    string PermissionMode,          // "safe", "strict", "yolo"
+    int CommandTimeoutSeconds,
+    int MaxToolOutputBytes);
 ```
 
 ## Repository Interfaces (`Agent.Domain/Repositories`)
