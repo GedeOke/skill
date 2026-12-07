@@ -142,3 +142,30 @@ Managed by `IClientProfileRepository` (`JsonClientProfileRepository`). Switching
   ]
 }
 ```
+
+## NuGet Package Source Configuration (`nuget.config` via Artifactory)
+
+Place `nuget.config` at the solution root so `dotnet restore` resolves packages exclusively through your internal JFrog Artifactory NuGet v3 virtual repository instead of public `nuget.org`. Never commit plaintext credentials.
+
+```xml
+<?xml version="1.0" encoding="utf-8"?>
+<configuration>
+  <packageSources>
+    <clear />
+    <add key="ArtifactoryNuGet" value="https://%ARTIFACTORY_HOST%/artifactory/api/nuget/v3/%ARTIFACTORY_NUGET_REPO%/index.json" />
+  </packageSources>
+  <packageSourceCredentials>
+    <ArtifactoryNuGet>
+      <add key="Username" value="%ARTIFACTORY_NUGET_USER%" />
+      <add key="ClearTextPassword" value="%ARTIFACTORY_NUGET_TOKEN%" />
+    </ArtifactoryNuGet>
+  </packageSourceCredentials>
+</configuration>
+```
+
+Set these environment variables on build machines (or omit `<packageSourceCredentials>` if your workstation uses a NuGet credential provider or `dotnet nuget update source` with DPAPI-encrypted user config):
+- `ARTIFACTORY_HOST`: internal Artifactory hostname (e.g., `artifactory.example.internal`).
+- `ARTIFACTORY_NUGET_REPO`: virtual NuGet repository key in Artifactory.
+- `ARTIFACTORY_NUGET_USER` and `ARTIFACTORY_NUGET_TOKEN`: personal Artifactory username and identity token / API key.
+
+If `src/Agent.VsCodeBridge` (TypeScript) also restores npm dependencies behind the same corporate network, add a matching `.npmrc` pointing `registry` to the Artifactory npm virtual repository with token auth via environment variable.
