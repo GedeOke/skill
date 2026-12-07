@@ -143,29 +143,62 @@ Managed by `IClientProfileRepository` (`JsonClientProfileRepository`). Switching
 }
 ```
 
-## NuGet Package Source Configuration (`nuget.config` via Artifactory)
+## NuGet Package Source Configuration (Artifactory)
 
-Place `nuget.config` at the solution root so `dotnet restore` resolves packages exclusively through your internal JFrog Artifactory NuGet v3 virtual repository instead of public `nuget.org`. Never commit plaintext credentials.
+If the PC already resolves packages through JFrog Artifactory in the terminal via global user config (`%APPDATA%\NuGet\NuGet.Config`) or a corporate NuGet credential provider, **no Artifactory environment variables or repo-level credentials are needed**. Run `dotnet restore` directly.
+
+Only add a repo-root `nuget.config` (without embedded secrets) if building on a fresh machine that lacks global Artifactory config:
 
 ```xml
 <?xml version="1.0" encoding="utf-8"?>
 <configuration>
   <packageSources>
     <clear />
-    <add key="ArtifactoryNuGet" value="https://%ARTIFACTORY_HOST%/artifactory/api/nuget/v3/%ARTIFACTORY_NUGET_REPO%/index.json" />
+    <add key="ArtifactoryNuGet" value="https://<artifactory-host>/artifactory/api/nuget/v3/<nuget-repo-key>/index.json" />
   </packageSources>
-  <packageSourceCredentials>
-    <ArtifactoryNuGet>
-      <add key="Username" value="%ARTIFACTORY_NUGET_USER%" />
-      <add key="ClearTextPassword" value="%ARTIFACTORY_NUGET_TOKEN%" />
-    </ArtifactoryNuGet>
-  </packageSourceCredentials>
 </configuration>
 ```
 
-Set these environment variables on build machines (or omit `<packageSourceCredentials>` if your workstation uses a NuGet credential provider or `dotnet nuget update source` with DPAPI-encrypted user config):
-- `ARTIFACTORY_HOST`: internal Artifactory hostname (e.g., `artifactory.example.internal`).
-- `ARTIFACTORY_NUGET_REPO`: virtual NuGet repository key in Artifactory.
-- `ARTIFACTORY_NUGET_USER` and `ARTIFACTORY_NUGET_TOKEN`: personal Artifactory username and identity token / API key.
+If `src/Agent.VsCodeBridge` (TypeScript) also restores npm dependencies behind the same network, reuse your global `~/.npmrc` or add a project `.npmrc` pointing to the Artifactory npm virtual repository.
 
-If `src/Agent.VsCodeBridge` (TypeScript) also restores npm dependencies behind the same corporate network, add a matching `.npmrc` pointing `registry` to the Artifactory npm virtual repository with token auth via environment variable.
+## Quick Setup Script (Environment Variables & `appsettings.Local.json`)
+
+Both `COPILOT_AGENT_API_KEY` and `COPILOT_BRIDGE_SECRET` are random secrets you generate yourself. Run once in PowerShell on the PC server:
+
+```powershell
+# 1. Generate random 32-byte secrets (user-defined)
+$apiKey = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+$bridgeSecret = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+
+# 2. Save as User environment variables on the PC
+[Environment]::SetEnvironmentVariable("COPILOT_AGENT_API_KEY", $apiKey, "User")
+[Environment]::SetEnvironmentVariable("COPILOT_BRIDGE_SECRET", $bridgeSecret, "User")
+
+# 3. Print API key once so you can copy it to the laptop
+Write-Output "Copy this COPILOT_AGENT_API_KEY to your laptop: $apiKey"
+```
+
+Then run once in PowerShell on the laptop (using the exact same `$apiKey` printed on the PC):
+
+```powershell
+[Environment]::SetEnvironmentVariable("COPILOT_AGENT_API_KEY", "<paste-api-key-from-pc>", "User")
+```
+
+Finally, create `src/Agent.Server/appsettings.Local.json` (gitignored) on the PC with your machine's hostname and certificate path:
+
+```json
+{
+  "Server": {
+    "Host": "<your-pc-hostname>",
+    "Port": 5150,
+    "UseHttps": true,
+    "Tls": {
+      "CertificatePath": "C:\\Certs\\copilot-agent.pfx"
+    }
+  },
+  "LlmProvider": {
+    "ActiveProvider": "VsCodeBridge",
+    "DefaultModel": "gpt-4.1"
+  }
+}
+```

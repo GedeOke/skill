@@ -13,8 +13,8 @@ depends_on: [ARCHITECTURE.md, 02-repository-layer.md, 05-security-and-guardrails
    - **VS Code Bridge (`ActiveProvider = "VsCodeBridge"`):** VS Code installed and signed in to GitHub Copilot, plus `Agent.VsCodeBridge` extension installed.
    - **Copilot SDK (`ActiveProvider = "CopilotSdk"`):** GitHub Copilot CLI installed and signed in (`copilot` -> `/login`).
 2. **TLS Certificate & Firewall on PC:** Prepare an internal CA cert or self-signed `.pfx` certificate, place its path in `appsettings.Local.json`, and allow inbound traffic on `Server:Port` for Domain/Private firewall profiles.
-3. **Environment Secrets:** Set `COPILOT_AGENT_API_KEY` (and `COPILOT_BRIDGE_SECRET` if using `VsCodeBridge`) as User or Machine environment variables on the PC, and set `COPILOT_AGENT_API_KEY` on the laptop.
-4. **NuGet Artifactory Feed:** Configure `nuget.config` at the repository root pointing to your internal JFrog Artifactory NuGet v3 virtual repository (see [07-configuration-schema.md](./07-configuration-schema.md)), and set `ARTIFACTORY_NUGET_USER` / `ARTIFACTORY_NUGET_TOKEN` (or configure your corporate NuGet credential provider) before running `dotnet restore`. If npm packages for `Agent.VsCodeBridge` also route through Artifactory, add a matching `.npmrc`.
+3. **Environment Secrets (User-Defined):** Generate your own random values for `COPILOT_AGENT_API_KEY` (same value on PC and laptop) and `COPILOT_BRIDGE_SECRET` (PC only). See the PowerShell setup snippet in [07-configuration-schema.md](./07-configuration-schema.md).
+4. **NuGet Artifactory Feed:** Reuse the PC's existing global NuGet Artifactory configuration (`%APPDATA%\NuGet\NuGet.Config` or corporate credential provider) so `dotnet restore` works out of the box with no extra Artifactory environment variables. A repo-root `nuget.config` is optional and only needed on machines without global Artifactory setup.
 
 ## Hosting Modes on Windows PC
 
