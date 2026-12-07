@@ -13,38 +13,38 @@ depends_on: [01-system-topology.md, 02-repository-layer.md]
 sequenceDiagram
     actor User
     participant CLI as Agent.Cli (Laptop)
-    participant Hub as AgentHub (PC Server)
+    participant Hub as AgentHub / IHubContext (PC)
     participant Orch as AgentOrchestrator (PC)
     participant Repo as Server Repositories (SQLite)
-    participant SDK as GitHub.Copilot.SDK (PC)
+    participant LLM as ILlmProvider (VsCodeBridge / CopilotSdk)
 
     User->>CLI: Enter prompt
     CLI->>Hub: SendPromptAsync(sessionId, prompt)
     Hub->>Orch: HandlePromptAsync(sessionId, prompt)
     Orch->>Repo: AppendAsync(userMessage)
-    Orch->>SDK: session.SendAsync(prompt)
+    Orch->>LLM: StreamTurnAsync(turnRequest, executeToolCallback)
 
     loop Agentic Turn
-        SDK-->>Orch: AssistantMessageDeltaEvent(delta)
-        Orch-->>Hub: Forward token
+        LLM-->>Orch: LlmStreamChunk(delta)
+        Orch-->>Hub: IHubContext.Clients.Client(connId).OnTokenAsync(delta)
         Hub-->>CLI: OnTokenAsync(delta)
         CLI-->>User: Stream text to terminal
 
-        opt Model calls a registered proxy tool
-            SDK->>Orch: Invoke AIFunction(toolName, args)
-            Orch->>Hub: Clients.Client(connId).InvokeAsync<ToolCallResult>("ExecuteToolAsync", req)
+        opt Model calls a registered tool
+            LLM->>Orch: executeToolCallback(LlmToolCall)
+            Orch->>Hub: IHubContext.Clients.Client(connId).ExecuteToolAsync(req, ct)
             Hub->>CLI: ExecuteToolAsync(req)
             CLI->>CLI: WorkspaceGuard + PermissionPolicy + Local Execution
             CLI-->>Hub: Return ToolCallResult
             Hub-->>Orch: ToolCallResult
             Orch->>Repo: RecordAsync(ToolExecutionLog)
-            Orch-->>SDK: Return serialized tool output
+            Orch-->>LLM: Return LlmToolResult
         end
     end
 
-    SDK-->>Orch: Turn complete
+    LLM-->>Orch: Turn complete
     Orch->>Repo: AppendAsync(assistantMessage)
-    Orch-->>Hub: Complete turn
+    Orch-->>Hub: IHubContext.Clients.Client(connId).OnTurnCompleteAsync(summary)
     Hub-->>CLI: OnTurnCompleteAsync(summary)
     CLI-->>User: Prompt ready
 ```
@@ -110,7 +110,7 @@ Configure SignalR on `Agent.Server` (`Program.cs`) for long-running agent turns 
 
 - `MaximumReceiveMessageSize`: raise from the default 32 KB to `2 * 1024 * 1024` (2 MB) so `read_file` and command outputs pass cleanly without dropping the connection.
 - `ClientTimeoutInterval`: set to `TimeSpan.FromMinutes(3)` and `KeepAliveInterval` to `TimeSpan.FromSeconds(15)` so waiting for a human approval prompt `[Y/n]` on the laptop does not trigger a false disconnect.
-- `MaximumParallelInvocationsPerClient`: set to `4` so `CancelTurnAsync` can arrive while `SendPromptAsync` is in progress.
+- `MaximumParallelInvocationsPerClient`: set to `4` (must be `> 1`). Because `AgentHub` instances are transient per invocation, `AgentOrchestrator` injects `IHubContext<AgentHub, IAgentClient>` to call `Clients.Client(connectionId).ExecuteToolAsync(req, ct)` and relies on `MaximumParallelInvocationsPerClient > 1` so client results and `CancelTurnAsync` never deadlock while `SendPromptAsync` is in flight.
 
 ## Disconnect, Reconnect, and Cancellation
 
