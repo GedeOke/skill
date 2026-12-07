@@ -84,8 +84,10 @@ All 4 TokenServiceTests pass after adding the null guard.
 | `/model [name]` | Shows available models from the PC server (`ListModelsAsync`) or switches active model for the session. |
 | `/mode [safe\|strict\|yolo]` | Switches local permission mode for the current session. |
 | `/status` | Displays server URL, SignalR connection state, active session ID, workspace root, and tool count. |
-| `/clear` | Starts a fresh server session and clears the terminal screen. |
-| `/history [n]` | Shows the last `n` turns from the current session. |
+| `/sessions` | Lists saved local sessions for the current workspace folder (`ILocalSessionRepository`) and lets the user resume one. |
+| `/new` | Starts a fresh local session for the current workspace folder while keeping previous sessions saved on disk. |
+| `/clear` | Clears the terminal screen (keeps saved session history intact). |
+| `/history [n]` | Shows the last `n` turns from the active local session. |
 | `/profile [name]` | Lists profiles from `IClientProfileRepository` or reconnects using another profile. |
 | `/exit` | Closes the SignalR session cleanly and exits `Agent.Cli`. |
 
@@ -124,5 +126,5 @@ Next: Verify Agent.Server is running on the PC and port 5150 is open on Domain/P
 | `TerminalRenderer.cs` | Coordinates session header, streaming Markdown output, tool status lines, spinners, and `--plain` / `NO_COLOR` fallback. |
 | `PromptInputHandler.cs` | Handles REPL input line, history navigation, multi-line input, and `@file` path expansion through `WorkspaceGuard`. |
 | `DiffPreviewRenderer.cs` | Generates and formats unified line-numbered diffs for `edit_file` and new-file previews for `write_file`. |
-| `SlashCommandRouter.cs` | Parses and executes `/model`, `/mode`, `/status`, `/clear`, `/history`, `/profile`, `/help`, and `/exit`. |
+| `SlashCommandRouter.cs` | Parses and executes `/sessions`, `/new`, `/model`, `/mode`, `/status`, `/clear`, `/history`, `/profile`, `/help`, and `/exit`. |
 | `ThemePalette.cs` | Maps semantic UI roles (accent, added line, removed line, muted metadata, warning, error) to ANSI 16-color styles safe on light and dark terminals. |

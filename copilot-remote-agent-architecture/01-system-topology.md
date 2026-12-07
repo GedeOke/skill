@@ -18,7 +18,7 @@ flowchart LR
         CLI["Agent.Cli (.NET 10 Console)"]
         Guard["WorkspaceGuard & PermissionPolicy"]
         Tools["Local Tool Executors"]
-        CliRepo["Client Repositories (profiles.json)"]
+        CliRepo["Client Repositories (profiles & local sessions)"]
         FS["Laptop Workspace & Shell"]
 
         User <--> CLI
@@ -85,7 +85,8 @@ CopilotRemoteAgent/
 │   │   └── Repositories/
 │   │       ├── ISessionRepository.cs
 │   │       ├── IMessageRepository.cs
-│   │       └── IClientProfileRepository.cs
+│   │       ├── IClientProfileRepository.cs
+│   │       └── ILocalSessionRepository.cs
 │   ├── Agent.Shared/                   # SignalR contracts and wire DTOs shared by Server and CLI
 │   │   ├── Contracts/
 │   │   │   ├── IAgentClient.cs
@@ -106,7 +107,8 @@ CopilotRemoteAgent/
 │   │   ├── Persistence/
 │   │   │   ├── InMemorySessionRepository.cs
 │   │   │   ├── InMemoryMessageRepository.cs
-│   │   │   └── JsonClientProfileRepository.cs
+│   │   │   ├── JsonClientProfileRepository.cs
+│   │   │   └── JsonLocalSessionRepository.cs
 │   │   └── DependencyInjection.cs
 │   ├── Agent.Server/                   # ASP.NET Core SignalR Host + Orchestration (PC)
 │   │   ├── Program.cs

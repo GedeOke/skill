@@ -34,20 +34,23 @@ public interface ILlmProvider
 
 Use this provider when GitHub Copilot is signed in inside VS Code on the PC and GitHub Copilot CLI is not separately logged in.
 
-### How It Works
+### How It Works (Verified Against Official VS Code `vscode.lm` API)
 1. `src/Agent.VsCodeBridge` is a custom, free, in-repo TypeScript VS Code extension (around 100 to 150 lines using Node's built-in `http` module and VS Code's `vscode.lm` API; packaged locally as a `.vsix` with no Marketplace publishing required).
-2. On activation, the extension starts a localhost-only HTTP/SSE server bound strictly to `127.0.0.1:<port>` (configured in `appsettings.json` under `LlmProvider:VsCodeBridge:BaseUrl`). Because it binds only to loopback on the same PC, no extra bridge secret is required.
-3. Localhost HTTP/SSE contract exposed by `Agent.VsCodeBridge`:
-   - `GET /health`: returns `200 OK` with `{ "status": "ok", "copilotAvailable": true }` when at least one `copilot` model is available.
+2. **One-Time User Consent Command:** Official VS Code docs require first-time `selectChatModels` / `sendRequest` consent to be triggered by a user-initiated action. The extension contributes one Command Palette command: `Copilot Remote Bridge: Authorize Copilot Access` (`agentBridge.authorize`). Running it once opens VS Code's consent dialog; afterward, `context.languageModelAccessInformation.canSendRequest(model)` returns `true` without showing UI. The extension also listens to `vscode.lm.onDidChangeChatModels` to refresh its cached model list.
+3. On activation, the extension starts a localhost-only HTTP/SSE server bound strictly to `127.0.0.1:<port>` (configured in `appsettings.json` under `LlmProvider:VsCodeBridge:BaseUrl`). Because it binds only to loopback on the same PC, no extra bridge secret is required.
+4. Localhost HTTP/SSE contract exposed by `Agent.VsCodeBridge`:
+   - `GET /health`: checks `canSendRequest(model) === true` and returns `200 OK` with `{ "status": "ok", "copilotAuthorized": true }` (or `503` if consent has not been granted yet).
    - `GET /models`: returns JSON list of model families from `vscode.lm.selectChatModels({ vendor: 'copilot' })`.
-   - `POST /chat/stream`: accepts `{ model, messages, tools }` and returns `text/event-stream` (`data: {"type":"token","delta":"..."}`, `data: {"type":"tool_call","id":"...","name":"...","arguments":{...}}`, `data: {"type":"done"}`).
-4. When `VsCodeLmBridgeProvider` receives a `tool_call` event (`callId`, `name`, `arguments`), `Agent.Server` invokes `executeToolAsync` (proxying to the laptop via SignalR) and sends the updated conversation history on the next `POST /chat/stream` call.
-5. **Required `vscode.lm` Tool History Pair:** Inside `Agent.VsCodeBridge`, every completed tool call must be reconstructed into two consecutive VS Code chat messages with the exact same `callId`:
+   - `POST /chat/stream`: accepts `{ model, messages, tools }` and returns `text/event-stream` (`data: {"type":"token","delta":"..."}`, `data: {"type":"tool_call","callId":"...","name":"...","arguments":{...}}`, `data: {"type":"done"}`, or `data: {"type":"error","code":"NoPermissions|NotFound|Blocked","message":"..."}`).
+5. **Private Tools & Stateless History:** `options.tools` accepts private `LanguageModelChatTool[]` definitions directly (no need to register them in global `vscode.lm.tools`). Because `model.sendRequest` is stateless, `Agent.Server` sends the full active turn history on each request.
+6. **No `System` Role in `vscode.lm`:** VS Code's Language Model API supports only `LanguageModelChatMessage.User` and `LanguageModelChatMessage.Assistant` (no `System` role). `Agent.VsCodeBridge` maps the initial system instructions (laptop OS, shell, tool rules) to the first `LanguageModelChatMessage.User(...)` message.
+7. **Required `vscode.lm` Tool History Pair:** Inside `Agent.VsCodeBridge`, every completed tool call must be reconstructed into two consecutive VS Code chat messages with the exact same `callId`:
    - `vscode.LanguageModelChatMessage.Assistant([new vscode.LanguageModelToolCallPart(callId, name, input)])`
    - `vscode.LanguageModelChatMessage.User([new vscode.LanguageModelToolResultPart(callId, [new vscode.LanguageModelTextPart(output)])])`
+8. **Error Handling:** Map `vscode.LanguageModelError` codes (`NoPermissions`, `NotFound`, `Blocked` for quota limits) into structured SSE error events so `Agent.Cli` shows an actionable message.
 
 ### Operational Constraint
-- VS Code must remain open in the Windows user session on the PC. On the first model call, VS Code prompts once to grant the bridge extension access to Copilot.
+- VS Code must remain open in the Windows user session on the PC. Run `Copilot Remote Bridge: Authorize Copilot Access` once from the VS Code Command Palette (`Ctrl+Shift+P`) to persist consent.
 
 ## Provider B: `CopilotSdkLlmProvider` (Optional Headless Mode)
 
