@@ -12,7 +12,7 @@ depends_on: [01-system-topology.md]
 This project is a personal remote bridge to VS Code Copilot, not a multi-user web app. There is no SQL database, no ORM, and no migration overhead.
 
 - **On the PC Server:** Active sessions and in-flight conversation history live purely in RAM (`ConcurrentDictionary`) behind `ISessionRepository` and `IMessageRepository`. Tool execution events are logged directly to Serilog rolling log files.
-- **On the Laptop CLI:** Connection profiles (`serverUrl`, `pinnedCertThumbprint`, `defaultModel`, `permissionMode`) persist in one local JSON file (`~/.config/copilot-remote-agent/profiles.json`) behind `IClientProfileRepository`.
+- **On the Laptop CLI:** Connection profiles persist in `~/.config/copilot-remote-agent/profiles.json` behind `IClientProfileRepository`, and per-workspace chat sessions and message history persist in `~/.config/copilot-remote-agent/workspaces/<workspace-hash>/sessions/<session-id>.json` behind `ILocalSessionRepository` (stored outside the project directory so `git status` stays clean). Opening any project folder in the terminal automatically restores that project's chat sessions and history.
 
 Placing state behind `Agent.Domain.Repositories` interfaces keeps `AgentHub`, `AgentOrchestrator`, and CLI handlers clean, decoupled, and trivial to unit-test, while leaving the door open to swap in any storage backend later via DI without changing business logic.
 
@@ -46,6 +46,15 @@ public sealed record ClientProfile(
     string PermissionMode,          // "safe", "strict", "yolo"
     int CommandTimeoutSeconds,
     int MaxToolOutputBytes);
+
+public sealed record LocalSessionRecord(
+    Guid SessionId,
+    string WorkspacePath,
+    string Title,
+    string Model,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    IReadOnlyList<ConversationMessage> Messages);
 ```
 
 ## Repository Interfaces (`Agent.Domain/Repositories`)
@@ -75,6 +84,15 @@ public interface IClientProfileRepository
     Task SaveAsync(ClientProfile profile, CancellationToken ct = default);
     Task DeleteAsync(string profileName, CancellationToken ct = default);
 }
+
+public interface ILocalSessionRepository
+{
+    Task<LocalSessionRecord?> GetLatestForWorkspaceAsync(string workspacePath, CancellationToken ct = default);
+    Task<LocalSessionRecord?> GetByIdAsync(string workspacePath, Guid sessionId, CancellationToken ct = default);
+    Task<IReadOnlyList<LocalSessionRecord>> ListForWorkspaceAsync(string workspacePath, CancellationToken ct = default);
+    Task SaveAsync(LocalSessionRecord session, CancellationToken ct = default);
+    Task DeleteAsync(string workspacePath, Guid sessionId, CancellationToken ct = default);
+}
 ```
 
 ## Concrete Implementations (`Agent.Infrastructure/Persistence`)
@@ -84,6 +102,7 @@ public interface IClientProfileRepository
 | `ISessionRepository` | `InMemorySessionRepository` | PC Server | `ConcurrentDictionary<Guid, AgentSession>` | Tracks active connections and idle timeouts in RAM with zero disk or DB setup. |
 | `IMessageRepository` | `InMemoryMessageRepository` | PC Server | `ConcurrentDictionary<Guid, List<ConversationMessage>>` (locked per session, bounded by `Server:MaxHistoryMessagesPerSession`) | Holds conversation context required by `vscode.lm` across turns; freed automatically when the session closes. |
 | `IClientProfileRepository` | `JsonClientProfileRepository` | Laptop CLI | Local JSON (`~/.config/copilot-remote-agent/profiles.json`) | Human-editable config file so the laptop remembers server URL and TLS thumbprint across terminal restarts. |
+| `ILocalSessionRepository` | `JsonLocalSessionRepository` | Laptop CLI | Per-workspace JSON (`~/.config/copilot-remote-agent/workspaces/<sha256-workspace>/sessions/<id>.json`) | Preserves per-project chat sessions and history locally on the laptop (matching VS Code's workspace-scoped experience) without storing any files on the PC server or polluting project repos. |
 
 ## Dependency Injection Registration
 

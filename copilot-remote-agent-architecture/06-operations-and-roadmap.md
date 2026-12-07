@@ -66,7 +66,7 @@ dotnet publish src/Agent.Cli -c Release -r linux-x64 --self-contained true -p:Pu
    - **Mode B: Headless Windows Service (Optional when `ActiveProvider = "CopilotSdk"` + Local Admin):**
      Register `builder.Services.AddWindowsService(o => o.ServiceName = "CopilotRemoteAgent")`, install via `sc.exe create` + `sc.exe failure`, and set the service **Log On** account to your Windows user account.
 5. **PC Power Settings:** Set Windows Power Plan to **Never** sleep or hibernate when plugged in (display turn-off remains enabled).
-6. **First-Run Approval:** Trigger one test chat request; click **Allow** once on VS Code's Copilot access dialog for `Agent.VsCodeBridge`.
+6. **First-Run Approval:** In VS Code on the PC, press `Ctrl+Shift+P` and run **`Copilot Remote Bridge: Authorize Copilot Access`** once, then click **Allow** on the consent dialog. Verify `curl.exe -k https://localhost:5150/health` returns `200 OK`.
 
 ## Stage 3: Laptop Client Provisioning
 
@@ -100,7 +100,7 @@ Run every check from the laptop terminal before relying on the agent in real rep
 ### Phase 1: Configuration, Persistence & MVP Chat Streaming
 - Create `CopilotRemoteAgent.slnx` (`Agent.Domain`, `Agent.Shared`, `Agent.Infrastructure`, `Agent.Server`, `Agent.Cli`) and `src/Agent.VsCodeBridge`.
 - Implement `IOptions<T>` bindings (`appsettings.json` + `appsettings.Local.json`) with startup validation.
-- Implement `InMemorySessionRepository` and `InMemoryMessageRepository` plus `JsonClientProfileRepository` (`profiles.json`).
+- Implement `InMemorySessionRepository` and `InMemoryMessageRepository` on the server plus `JsonClientProfileRepository` (`profiles.json`) and `JsonLocalSessionRepository` (per-workspace sessions) on the CLI.
 - Build `Agent.VsCodeBridge` (`vscode.lm` localhost bridge) and `VsCodeLmBridgeProvider`.
 - Wire HTTPS Kestrel binding, optional `ApiKeyMiddleware`, `AgentHub` streaming, and `Agent.Cli` REPL + one-shot mode.
 

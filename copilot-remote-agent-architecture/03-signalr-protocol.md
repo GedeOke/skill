@@ -82,13 +82,16 @@ public interface IAgentClient
 ## Wire DTOs
 
 ```csharp
+public sealed record ChatHistoryItemDto(string Role, string Content);
+
 public sealed record SessionStartRequest(
     string ClientMachineName,
     string WorkspaceRoot,
     string ClientOs,
     string ShellName,
     string? PreferredModel,
-    Guid? ResumeSessionId);
+    Guid? ResumeSessionId,
+    IReadOnlyList<ChatHistoryItemDto>? InitialHistory = null);
 
 public sealed record ToolCallRequest(
     Guid CallId,
