@@ -121,6 +121,29 @@ builder.Services.AddOptions<PersistenceOptions>()
     .ValidateOnStart();
 ```
 
+### Kestrel Hostname & TLS Binding (`Agent.Server/Program.cs`)
+
+Because `KestrelServerOptions.Listen(IPAddress, int)` expects an `IPAddress` rather than a DNS hostname, resolve `Server:Host` at startup (`IPAddress.TryParse` with fallback to `Dns.GetHostAddresses` preferring IPv4) and attach the configured `.pfx` certificate:
+
+```csharp
+var serverOpts = builder.Configuration.GetSection("Server").Get<ServerOptions>()!;
+var bindAddress = IPAddress.TryParse(serverOpts.Host, out var parsedIp)
+    ? parsedIp
+    : Dns.GetHostAddresses(serverOpts.Host)
+        .First(ip => ip.AddressFamily == AddressFamily.InterNetwork);
+
+builder.WebHost.ConfigureKestrel(kestrel =>
+{
+    kestrel.Listen(bindAddress, serverOpts.Port, listen =>
+    {
+        if (serverOpts.UseHttps)
+        {
+            listen.UseHttps(serverOpts.Tls.CertificatePath, serverOpts.Tls.CertificatePassword);
+        }
+    });
+});
+```
+
 ## Laptop CLI Profile Configuration (`~/.config/copilot-remote-agent/profiles.json`)
 
 Managed by `IClientProfileRepository` (`JsonClientProfileRepository`). Switching between hosts or permission presets requires only switching `--profile <name>`.

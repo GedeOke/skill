@@ -11,14 +11,19 @@ depends_on: [01-system-topology.md, 03-signalr-protocol.md, 07-configuration-sch
 
 ## Provider Abstraction (`Agent.Domain/Interfaces/ILlmProvider.cs`)
 
+`ILlmProvider` uses pure domain records (`LlmToolCall`, `LlmToolResult`, `LlmTurnRequest`, `LlmStreamChunk`) defined inside `Agent.Domain` so `Agent.Domain` keeps zero project references to `Agent.Shared`. `AgentOrchestrator` maps between these domain types and SignalR DTOs (`ToolCallRequest`, `ToolCallResult`).
+
 ```csharp
+public sealed record LlmToolCall(string CallId, string ToolName, string ArgumentsJson);
+public sealed record LlmToolResult(string CallId, bool Succeeded, string Output, string? ErrorMessage);
+
 public interface ILlmProvider
 {
     Task<IReadOnlyList<string>> ListModelsAsync(CancellationToken ct = default);
 
     IAsyncEnumerable<LlmStreamChunk> StreamTurnAsync(
         LlmTurnRequest request,
-        Func<ToolCallRequest, CancellationToken, Task<ToolCallResult>> executeToolAsync,
+        Func<LlmToolCall, CancellationToken, Task<LlmToolResult>> executeToolAsync,
         CancellationToken ct = default);
 
     Task<bool> IsHealthyAsync(CancellationToken ct = default);
@@ -36,7 +41,10 @@ Use this provider when GitHub Copilot is signed in inside VS Code on the PC and 
    - `GET /health`: returns `200 OK` with `{ "status": "ok", "copilotAvailable": true }` when at least one `copilot` model is available.
    - `GET /models`: returns JSON list of model families from `vscode.lm.selectChatModels({ vendor: 'copilot' })`.
    - `POST /chat/stream`: accepts `{ model, messages, tools }` and returns `text/event-stream` (`data: {"type":"token","delta":"..."}`, `data: {"type":"tool_call","id":"...","name":"...","arguments":{...}}`, `data: {"type":"done"}`).
-4. When `VsCodeLmBridgeProvider` receives a `tool_call` event, `Agent.Server` invokes `executeToolAsync` (proxying to the laptop via SignalR), appends the tool result to the conversation turn, and sends the next `POST /chat/stream` request until the model emits `done` without tool calls.
+4. When `VsCodeLmBridgeProvider` receives a `tool_call` event (`callId`, `name`, `arguments`), `Agent.Server` invokes `executeToolAsync` (proxying to the laptop via SignalR) and sends the updated conversation history on the next `POST /chat/stream` call.
+5. **Required `vscode.lm` Tool History Pair:** Inside `Agent.VsCodeBridge`, every completed tool call must be reconstructed into two consecutive VS Code chat messages with the exact same `callId`:
+   - `vscode.LanguageModelChatMessage.Assistant([new vscode.LanguageModelToolCallPart(callId, name, input)])`
+   - `vscode.LanguageModelChatMessage.User([new vscode.LanguageModelToolResultPart(callId, [new vscode.LanguageModelTextPart(output)])])`
 
 ### Operational Constraint
 - VS Code must remain open in the Windows user session on the PC. On the first model call, VS Code prompts once to grant the bridge extension access to Copilot.
