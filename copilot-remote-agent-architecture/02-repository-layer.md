@@ -1,15 +1,20 @@
 ---
 name: repository-layer
-scope: data-and-persistence
-read_when: Designing domain entities, repository interfaces, SQLite/JSON implementations, or unit-testing orchestration logic with fakes.
+scope: state-and-repositories
+read_when: Designing domain entities, repository interfaces, In-Memory server stores, JSON CLI profile store, or unit-testing orchestration logic.
 depends_on: [01-system-topology.md]
 ---
 
-# 02. Repository Pattern & Persistence Layer
+# 02. Repository Pattern & State Layer (Zero SQL)
 
-## Why Repository Pattern Here
+## Why In-Memory + JSON Repository Pattern
 
-The server coordinates three stateful concerns: active Copilot sessions, conversation history across reconnects, and tool execution audit trails. The laptop CLI also persists server connection profiles and per-workspace approval settings. Placing every read and write behind `Agent.Domain.Repositories` interfaces keeps `AgentHub`, `AgentOrchestrator`, and CLI handlers free of SQL or file I/O code, and lets unit tests run against in-memory repositories without touching disk.
+This project is a personal remote bridge to VS Code Copilot, not a multi-user web app. There is no SQL database, no ORM, and no migration overhead.
+
+- **On the PC Server:** Active sessions and in-flight conversation history live purely in RAM (`ConcurrentDictionary`) behind `ISessionRepository` and `IMessageRepository`. Tool execution events are logged directly to Serilog rolling log files.
+- **On the Laptop CLI:** Connection profiles (`serverUrl`, `pinnedCertThumbprint`, `defaultModel`, `permissionMode`) persist in one local JSON file (`~/.config/copilot-remote-agent/profiles.json`) behind `IClientProfileRepository`.
+
+Placing state behind `Agent.Domain.Repositories` interfaces keeps `AgentHub`, `AgentOrchestrator`, and CLI handlers clean, decoupled, and trivial to unit-test, while leaving the door open to swap in any storage backend later via DI without changing business logic.
 
 ## Domain Entities (`Agent.Domain/Entities`)
 
@@ -32,16 +37,6 @@ public sealed record ConversationMessage(
     string Content,
     DateTimeOffset CreatedAt);
 
-public sealed record ToolExecutionLog(
-    Guid Id,
-    Guid SessionId,
-    string ToolName,
-    string ArgumentsJson,
-    string Decision,          // "auto_approved", "user_approved", "user_denied", "blocked"
-    bool Succeeded,
-    int DurationMs,
-    DateTimeOffset ExecutedAt);
-
 public sealed record ClientProfile(
     string ProfileName,
     string ServerUrl,
@@ -55,28 +50,22 @@ public sealed record ClientProfile(
 
 ## Repository Interfaces (`Agent.Domain/Repositories`)
 
-Interfaces live in `Agent.Domain` so application services never depend on SQLite, EF Core, or `System.Text.Json` file storage.
-
 ```csharp
 public interface ISessionRepository
 {
     Task<AgentSession?> GetByIdAsync(Guid sessionId, CancellationToken ct = default);
     Task<AgentSession?> GetByConnectionIdAsync(string connectionId, CancellationToken ct = default);
     Task<IReadOnlyList<AgentSession>> GetIdleSessionsBeforeAsync(DateTimeOffset cutoff, CancellationToken ct = default);
+    Task<int> CountActiveAsync(CancellationToken ct = default);
     Task UpsertAsync(AgentSession session, CancellationToken ct = default);
-    Task UpdateStatusAsync(Guid sessionId, SessionStatus status, DateTimeOffset updatedAt, CancellationToken ct = default);
+    Task RemoveAsync(Guid sessionId, CancellationToken ct = default);
 }
 
 public interface IMessageRepository
 {
     Task AppendAsync(ConversationMessage message, CancellationToken ct = default);
     Task<IReadOnlyList<ConversationMessage>> GetBySessionAsync(Guid sessionId, int limit = 100, CancellationToken ct = default);
-}
-
-public interface IToolAuditRepository
-{
-    Task RecordAsync(ToolExecutionLog entry, CancellationToken ct = default);
-    Task<IReadOnlyList<ToolExecutionLog>> GetBySessionAsync(Guid sessionId, CancellationToken ct = default);
+    Task ClearSessionAsync(Guid sessionId, CancellationToken ct = default);
 }
 
 public interface IClientProfileRepository
@@ -88,36 +77,27 @@ public interface IClientProfileRepository
 }
 ```
 
-## Storage Implementations (`Agent.Infrastructure/Persistence`)
+## Concrete Implementations (`Agent.Infrastructure/Persistence`)
 
 | Repository Interface | Concrete Implementation | Runs On | Backing Store | Reason |
 | :--- | :--- | :--- | :--- | :--- |
-| `ISessionRepository` | `SqliteSessionRepository` | PC Server | Local SQLite (`%ProgramData%\CopilotRemoteAgent\agent.db`) | Zero external DB server to maintain on a personal Windows PC; survives service restarts. |
-| `IMessageRepository` | `SqliteMessageRepository` | PC Server | Local SQLite (`agent.db`) | Supports fast indexed lookup by `SessionId` for history inspection and session resume. |
-| `IToolAuditRepository` | `SqliteToolAuditRepository` | PC Server | Local SQLite (`agent.db`) | Append-only audit trail of every tool the model requested and whether the laptop approved or denied it. |
-| `IClientProfileRepository` | `JsonClientProfileRepository` | Laptop CLI | Local JSON (`~/.config/copilot-remote-agent/profiles.json`) | Human-editable config file with zero native SQLite binary dependency on the laptop CLI. |
-
-## SQLite Schema Overview
-
-`SqliteConnectionFactory` enables WAL mode (`PRAGMA journal_mode=WAL;`) so concurrent reads (health checks, history queries) do not block message writes during active streaming turns.
-
-- `sessions`: primary key `id`, indexed on `connection_id` and `last_active_at`.
-- `messages`: primary key `id`, foreign key `session_id`, indexed on `(session_id, created_at)`.
-- `tool_audit_logs`: primary key `id`, foreign key `session_id`, indexed on `(session_id, executed_at)`.
+| `ISessionRepository` | `InMemorySessionRepository` | PC Server | `ConcurrentDictionary<Guid, AgentSession>` | Tracks active connections and idle timeouts in RAM with zero disk or DB setup. |
+| `IMessageRepository` | `InMemoryMessageRepository` | PC Server | `ConcurrentDictionary<Guid, List<ConversationMessage>>` (locked per session, bounded by `Server:MaxHistoryMessagesPerSession`) | Holds conversation context required by `vscode.lm` across turns; freed automatically when the session closes. |
+| `IClientProfileRepository` | `JsonClientProfileRepository` | Laptop CLI | Local JSON (`~/.config/copilot-remote-agent/profiles.json`) | Human-editable config file so the laptop remembers server URL and TLS thumbprint across terminal restarts. |
 
 ## Dependency Injection Registration
 
-`Agent.Infrastructure/DependencyInjection.cs` exposes two explicit extension methods so the server never loads CLI file repositories and the CLI never loads SQLite drivers:
+`Agent.Infrastructure/DependencyInjection.cs` registers server repositories as singletons (since they back live in-memory state) and CLI profile storage separately:
 
 ```csharp
 // Called in Agent.Server/Program.cs
-services.AddServerPersistence(connectionString);
+services.AddServerRepositories();
 
 // Called in Agent.Cli/Program.cs
-services.AddCliPersistence(configDirectoryPath);
+services.AddCliRepositories(configDirectoryPath);
 ```
 
-## Testing Strategy for Repositories
+## Testing Strategy
 
-- **Orchestrator & Hub unit tests (`Agent.Server.Tests`):** Use in-memory fake implementations of `ISessionRepository`, `IMessageRepository`, and `IToolAuditRepository` to verify session lifecycle, cleanup, and audit logging without disk I/O.
-- **Infrastructure integration tests (`Agent.Infrastructure.Tests`):** Run SQLite repositories against `Data Source=:memory:` (shared connection) and `JsonClientProfileRepository` against a temp directory to verify schema, queries, and serialization.
+- **Orchestrator & Hub unit tests (`Agent.Server.Tests`):** Inject fresh `InMemorySessionRepository` and `InMemoryMessageRepository` instances directly to verify session lifecycle, message capping, and idle cleanup.
+- **CLI profile tests (`Agent.Infrastructure.Tests`):** Run `JsonClientProfileRepository` against a temp directory to verify profile save, load, list, and delete behavior.

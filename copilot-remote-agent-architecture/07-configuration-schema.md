@@ -7,7 +7,7 @@ depends_on: [ARCHITECTURE.md, 01-system-topology.md, 05-security-and-guardrails.
 
 # 07. Configuration Schema (`appsettings.json` & `profiles.json`)
 
-Every operational parameter (hostname, port, TLS certificate, active LLM provider, SignalR limits, timeouts, and database paths) is externalized into `appsettings.json` and bound via .NET `IOptions<T>` with startup validation (`ValidateDataAnnotations().ValidateOnStart()`). No hostname, IP address, or secret is hardcoded in source code.
+Every operational parameter (hostname, port, TLS certificate, active LLM provider, SignalR limits, and timeouts) is externalized into `appsettings.json` and bound via .NET `IOptions<T>` with startup validation (`ValidateDataAnnotations().ValidateOnStart()`). No hostname, IP address, or secret is hardcoded in source code.
 
 ## Configuration Precedence (Lowest to Highest)
 
@@ -33,7 +33,8 @@ Secrets (API keys, bridge shared secrets, certificate passwords) are referenced 
     },
     "MaxConcurrentSessions": 3,
     "SessionIdleTimeoutMinutes": 5,
-    "CleanupIntervalSeconds": 60
+    "CleanupIntervalSeconds": 60,
+    "MaxHistoryMessagesPerSession": 100
   },
   "SignalR": {
     "MaximumReceiveMessageSizeBytes": 2097152,
@@ -46,11 +47,6 @@ Secrets (API keys, bridge shared secrets, certificate passwords) are referenced 
     "HeaderName": "Authorization",
     "Scheme": "Bearer",
     "ApiKey": ""
-  },
-  "Persistence": {
-    "SqlitePath": "%ProgramData%\\CopilotRemoteAgent\\agent.db",
-    "EnableWal": true,
-    "MaxHistoryMessagesPerSession": 100
   },
   "LlmProvider": {
     "ActiveProvider": "VsCodeBridge",
@@ -112,11 +108,6 @@ builder.Services.AddOptions<SignalROptions>()
 
 builder.Services.AddOptions<LlmProviderOptions>()
     .BindConfiguration("LlmProvider")
-    .ValidateDataAnnotations()
-    .ValidateOnStart();
-
-builder.Services.AddOptions<PersistenceOptions>()
-    .BindConfiguration("Persistence")
     .ValidateDataAnnotations()
     .ValidateOnStart();
 ```

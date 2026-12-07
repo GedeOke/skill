@@ -15,7 +15,7 @@ sequenceDiagram
     participant CLI as Agent.Cli (Laptop)
     participant Hub as AgentHub / IHubContext (PC)
     participant Orch as AgentOrchestrator (PC)
-    participant Repo as Server Repositories (SQLite)
+    participant Repo as Server Repositories (In-Memory)
     participant LLM as ILlmProvider (VsCodeBridge / CopilotSdk)
 
     User->>CLI: Enter prompt
@@ -37,7 +37,7 @@ sequenceDiagram
             CLI->>CLI: WorkspaceGuard + PermissionPolicy + Local Execution
             CLI-->>Hub: Return ToolCallResult
             Hub-->>Orch: ToolCallResult
-            Orch->>Repo: RecordAsync(ToolExecutionLog)
+            Orch->>Orch: Log tool call via Serilog
             Orch-->>LLM: Return LlmToolResult
         end
     end

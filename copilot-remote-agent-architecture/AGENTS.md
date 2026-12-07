@@ -15,7 +15,7 @@ Always read [ARCHITECTURE.md](./ARCHITECTURE.md) first on a cold start, then loa
 | Task Area | Module to Read |
 | :--- | :--- |
 | Solution layout, project references, split-brain boundaries | [01-system-topology.md](./01-system-topology.md) |
-| Domain entities, Repository Pattern interfaces, SQLite/JSON persistence | [02-repository-layer.md](./02-repository-layer.md) |
+| Domain entities, Repository Pattern interfaces, In-Memory server stores, JSON CLI profiles | [02-repository-layer.md](./02-repository-layer.md) |
 | SignalR Hub (`IAgentServer`/`IAgentClient`), `IHubContext`, streaming, reconnect | [03-signalr-protocol.md](./03-signalr-protocol.md) |
 | `ILlmProvider`, `Agent.VsCodeBridge` (`vscode.lm` tool calling), `CopilotSdkLlmProvider`, laptop tools | [04-copilot-sdk-and-tools.md](./04-copilot-sdk-and-tools.md) |
 | HTTPS/TLS, certificate thumbprint pinning, `WorkspaceGuard`, `PermissionPolicy`, denylist | [05-security-and-guardrails.md](./05-security-and-guardrails.md) |
@@ -26,7 +26,7 @@ Always read [ARCHITECTURE.md](./ARCHITECTURE.md) first on a cold start, then loa
 ## Non-Negotiable Engineering Rules
 
 1. **Strict Layer Dependencies:** `Agent.Domain` must reference zero project or external NuGet packages outside the .NET 10 BCL. `AgentOrchestrator` maps between `Agent.Domain` types (`LlmToolCall`, `LlmToolResult`) and `Agent.Shared` SignalR DTOs (`ToolCallRequest`, `ToolCallResult`).
-2. **Repository Pattern Everywhere:** Never write raw SQL or file I/O inside `AgentHub`, `AgentOrchestrator`, or CLI command handlers. Always go through `ISessionRepository`, `IMessageRepository`, `IToolAuditRepository`, and `IClientProfileRepository`.
+2. **Repository Pattern Everywhere (Zero SQL/DB):** Never access `ConcurrentDictionary` state directly from `AgentHub` or raw JSON files from CLI command handlers. Always go through `ISessionRepository`, `IMessageRepository`, and `IClientProfileRepository`. Do not add SQL, SQLite, or EF Core dependencies; server state is strictly in-memory for the active session.
 3. **SignalR Server-to-Client RPC Safety:** `AgentHub` is transient per invocation. `AgentOrchestrator` must inject `IHubContext<AgentHub, IAgentClient>` to call `Clients.Client(connectionId).ExecuteToolAsync(...)`, and `SignalR:MaximumParallelInvocationsPerClient` must remain `> 1` to avoid deadlocks.
 4. **Zero Hardcoded Hostnames or Secrets:** Read host, port, TLS cert path/password, active provider, timeouts, and limits from `appsettings.json` + gitignored `appsettings.Local.json` via `IOptions<T>` with `.ValidateDataAnnotations().ValidateOnStart()`. Never commit `appsettings.Local.json`, `.pfx` files, or real corporate hostnames.
 5. **Strict Tool Isolation:** PC server must never execute file or shell tools on the PC host. Every file tool on the laptop must pass through `WorkspaceGuard.ResolveSafePath(...)`, and `ShellCommandTool` must enforce denylist checks, timeout, and process-tree kill.

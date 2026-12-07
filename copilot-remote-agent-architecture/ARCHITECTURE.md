@@ -31,7 +31,7 @@ Run a personal AI chat and coding agent CLI on a laptop while delegating LLM acc
 - Hardcoding corporate hostnames, IP addresses, ports, or API keys in source code or committed configuration files.
 - Scraping or decrypting VS Code or Visual Studio token storage instead of using official APIs (`vscode.lm` or `GitHub.Copilot.SDK`).
 - Letting the model bypass workspace boundaries on the laptop or touch files on the PC server.
-- Shipping a flat, tightly coupled server where SignalR hubs directly read or write SQLite or JSON files.
+- Shipping a flat, tightly coupled server where SignalR hubs directly manage session dictionaries or CLI handlers directly read/write config files.
 
 ## Constraints
 
@@ -47,7 +47,7 @@ Run a personal AI chat and coding agent CLI on a laptop while delegating LLM acc
 | Module | File | Read When |
 | :--- | :--- | :--- |
 | System Topology | [01-system-topology.md](./01-system-topology.md) | Reviewing split-brain boundaries, communication alternatives, and .NET solution layout. |
-| Repository Layer | [02-repository-layer.md](./02-repository-layer.md) | Designing or implementing domain entities, repository interfaces, SQLite/JSON storage, and DI wiring. |
+| Repository Layer | [02-repository-layer.md](./02-repository-layer.md) | Designing or implementing domain entities, repository interfaces, in-memory server stores, JSON CLI profile store, and DI wiring. |
 | SignalR Protocol | [03-signalr-protocol.md](./03-signalr-protocol.md) | Implementing Hub methods, streaming deltas, server-to-client tool RPC, and reconnection handling. |
 | LLM Providers & Tools | [04-copilot-sdk-and-tools.md](./04-copilot-sdk-and-tools.md) | Implementing `ILlmProvider` (`VsCodeLmBridgeProvider` and `CopilotSdkLlmProvider`), tool proxying, and local laptop tools. |
 | Security & Guardrails | [05-security-and-guardrails.md](./05-security-and-guardrails.md) | Implementing HTTPS/TLS, certificate pinning, API key auth, `WorkspaceGuard`, permission tiers, and command denylists. |
@@ -62,13 +62,12 @@ Every major choice below carries its single-line reason:
 1. **Runtime (.NET 10 across server, CLI, and shared library):** One language lets server and client share exact SignalR DTOs and compile the CLI into a single self-contained binary.
 2. **Transport (ASP.NET Core SignalR over WebSocket/HTTPS):** SignalR natively supports server-to-client RPC with return values (`InvokeAsync<T>`), removing manual correlation plumbing for remote tool execution.
 3. **Pluggable LLM Abstraction (`ILlmProvider`):** Allows switching between `VsCodeLmBridgeProvider` (uses existing VS Code Copilot login via `vscode.lm`) and `CopilotSdkLlmProvider` (`GitHub.Copilot.SDK`) via `appsettings.json` without changing hubs, repositories, or the CLI.
-4. **Persistence Abstraction (Repository Pattern):** Isolates SignalR hubs, orchestration, and CLI handlers from storage engines so SQLite, JSON files, or in-memory test fakes swap without touching business logic.
+4. **State Abstraction (In-Memory & JSON Repository Pattern):** Keeps SignalR hubs, orchestration, and CLI handlers decoupled from storage details with zero SQL/database overhead, while allowing future storage backends to swap in via DI without changing business logic.
 5. **Externalized Configuration (`appsettings.json` + `IOptions<T>`):** Keeps hostnames, ports, TLS certificates, provider selection, timeouts, and limits configurable per environment with zero hardcoded values.
 6. **Tool Isolation (Explicit allowlist on the PC):** Guarantees the PC server never runs built-in file or shell tools against the host machine.
 
 ## Left to the Builder
 
 The following implementation details are intentionally left open to decide during coding:
-- Exact SQLite migration mechanism (EF Core migrations vs lightweight Dapper + startup DDL script).
-- Terminal markdown theme palette in `Spectre.Console`.
+- Terminal markdown theme palette details in `Spectre.Console`.
 - Exact CLI binary name and command alias (e.g., `cpa` or `myagent`).

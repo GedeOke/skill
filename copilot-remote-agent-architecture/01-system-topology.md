@@ -35,7 +35,7 @@ flowchart LR
     subgraph PC["Windows PC Server (Brain)"]
         Hub["Agent.Server (ASP.NET Core SignalR)"]
         App["AgentOrchestrator + ILlmProvider"]
-        SrvRepo["Server Repositories (SQLite)"]
+        SrvRepo["Server Repositories (In-Memory)"]
         VsBridge["Agent.VsCodeBridge (localhost:127.0.0.1)<br/>VS Code Extension (vscode.lm API)"]
         CopilotSDK["Optional: GitHub.Copilot.SDK<br/>(Copilot CLI Runtime)"]
         Cloud["GitHub Copilot Cloud"]
@@ -79,14 +79,12 @@ CopilotRemoteAgent/
 │   │   ├── Entities/
 │   │   │   ├── AgentSession.cs
 │   │   │   ├── ConversationMessage.cs
-│   │   │   ├── ToolExecutionLog.cs
 │   │   │   └── ClientProfile.cs
 │   │   ├── Interfaces/
 │   │   │   └── ILlmProvider.cs
 │   │   └── Repositories/
 │   │       ├── ISessionRepository.cs
 │   │       ├── IMessageRepository.cs
-│   │       ├── IToolAuditRepository.cs
 │   │       └── IClientProfileRepository.cs
 │   ├── Agent.Shared/                   # SignalR contracts and wire DTOs shared by Server and CLI
 │   │   ├── Contracts/
@@ -97,20 +95,17 @@ CopilotRemoteAgent/
 │   │   │   └── SessionStartRequest.cs
 │   │   └── Constants/
 │   │       └── ToolNames.cs
-│   ├── Agent.Infrastructure/           # Concrete Repositories (SQLite, JSON) + LLM Provider adapters
+│   ├── Agent.Infrastructure/           # Concrete Repositories (In-Memory for Server, JSON for CLI) + LLM Providers
 │   │   ├── Configuration/
 │   │   │   ├── ServerOptions.cs
 │   │   │   ├── LlmProviderOptions.cs
-│   │   │   ├── SignalROptions.cs
-│   │   │   └── PersistenceOptions.cs
+│   │   │   └── SignalROptions.cs
 │   │   ├── Llm/
 │   │   │   ├── VsCodeLmBridgeProvider.cs
 │   │   │   └── CopilotSdkLlmProvider.cs
 │   │   ├── Persistence/
-│   │   │   ├── SqliteConnectionFactory.cs
-│   │   │   ├── SqliteSessionRepository.cs
-│   │   │   ├── SqliteMessageRepository.cs
-│   │   │   ├── SqliteToolAuditRepository.cs
+│   │   │   ├── InMemorySessionRepository.cs
+│   │   │   ├── InMemoryMessageRepository.cs
 │   │   │   └── JsonClientProfileRepository.cs
 │   │   └── DependencyInjection.cs
 │   ├── Agent.Server/                   # ASP.NET Core SignalR Host + Orchestration (PC)
@@ -155,7 +150,7 @@ CopilotRemoteAgent/
 ## Dependency Direction Rules
 
 - `Agent.Domain` references nothing outside the .NET 10 BCL.
-- `Agent.Shared` holds only wire contracts and DTOs; it has no database or LLM SDK dependencies.
+- `Agent.Shared` holds only wire contracts and DTOs; it has no storage or LLM SDK dependencies.
 - `Agent.Infrastructure` implements `Agent.Domain` repository and `ILlmProvider` interfaces.
 - `Agent.Server` depends on `Agent.Domain`, `Agent.Shared`, and wires `Agent.Infrastructure` at `Program.cs` using `appsettings.json` options.
 - `Agent.Cli` depends on `Agent.Domain`, `Agent.Shared`, and `JsonClientProfileRepository` from `Agent.Infrastructure`.
