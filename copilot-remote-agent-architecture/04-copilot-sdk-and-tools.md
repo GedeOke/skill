@@ -72,7 +72,7 @@ var session = await _copilotClient.CreateSessionAsync(new SessionConfig
 });
 ```
 
-`RemoteToolFactory` wraps each tool using `Microsoft.Extensions.AI.AIFunctionFactory.Create(...)` so every invocation dispatches to `IAgentClient.ExecuteToolAsync(...)` over SignalR and logs to `IToolAuditRepository`.
+`RemoteToolFactory` wraps each tool using `Microsoft.Extensions.AI.AIFunctionFactory.Create(...)` so every invocation dispatches to `IAgentClient.ExecuteToolAsync(...)` over SignalR and logs the result via Serilog.
 
 ## Local Tool Catalog (Implemented in `Agent.Cli/Execution/Tools`)
 
