@@ -19,15 +19,14 @@ Because the agent can modify files and execute shell commands on the laptop, def
 
 ## Layer 2: Server Authentication & Abuse Controls (`Agent.Server`)
 
-- **Bearer API Key (`ApiKeyMiddleware`):** Every request to `Server:HubPath` must include `Authorization: Bearer <API_KEY>`. Compare keys with `CryptographicOperations.FixedTimeEquals` against the environment variable named in `Auth:ApiKeyEnvVar`.
+- **Optional Bearer API Key (`ApiKeyMiddleware`):** Controlled by `Auth:Enabled` in `appsettings.json` (can be set to `false` for single-user trusted internal use, or `true` with a simple `Auth:ApiKey` string in gitignored `appsettings.Local.json` on shared LANs). When enabled, compare keys with `CryptographicOperations.FixedTimeEquals`.
 - **Session Cap:** Reject new connections when active sessions reach `Server:MaxConcurrentSessions` (default `3`) to prevent runaway loops or unintended concurrent usage.
 - **Health Endpoint Separation:** `/health` returns only `200 OK` or `503 Service Unavailable` with no sensitive host metadata.
 
 ## Layer 3: Localhost Bridge Isolation (`Agent.VsCodeBridge`)
 
 When `LlmProvider:ActiveProvider` is `"VsCodeBridge"`:
-- `Agent.VsCodeBridge` binds exclusively to `127.0.0.1` on the configured bridge port (never reachable from the LAN).
-- Every request from `Agent.Server` to `Agent.VsCodeBridge` must pass the shared secret header (`X-Bridge-Secret`) read from `LlmProvider:VsCodeBridge:SharedSecretEnvVar` using constant-time comparison.
+- `Agent.VsCodeBridge` binds exclusively to `127.0.0.1` on the configured bridge port so it is reachable only from `Agent.Server` on the same PC (never exposed to the LAN). No extra bridge secret is required for single-user local IPC.
 
 ## Layer 4: Local Execution Guardrails (`Agent.Cli`)
 
