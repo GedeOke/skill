@@ -71,6 +71,7 @@ The solution separates domain contracts, application orchestration, infrastructu
 ```text
 CopilotRemoteAgent/
 ├── CopilotRemoteAgent.slnx
+├── nuget.config                        # Artifactory NuGet v3 feed configuration (no embedded secrets)
 ├── docs/
 │   └── architecture/
 ├── src/
