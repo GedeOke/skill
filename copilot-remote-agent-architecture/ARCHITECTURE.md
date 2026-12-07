@@ -11,14 +11,15 @@ This directory splits the system architecture into focused modules modeled after
 
 ## Intent and Why
 
-Run a personal AI chat and coding agent CLI on a laptop while delegating LLM access to a 24/7 Windows PC that holds an active GitHub Copilot subscription. The PC acts as the reasoning gateway ("brain"), and the laptop CLI acts as the local executor ("hands") that reads files, edits code, and runs shell commands inside the laptop's workspace.
+Run a personal AI chat and coding agent CLI on a laptop while delegating LLM access to a continuously running Windows PC that already has an active GitHub Copilot login. The PC acts as the reasoning gateway ("brain"), and the laptop CLI acts as the local executor ("hands") that reads files, edits code, and runs shell commands inside the laptop's workspace.
 
 ## Goals, Non-Goals, and Anti-Goals
 
 ### Goals
-- Keep GitHub Copilot authentication and CLI runtime exclusively on the Windows PC server.
+- Keep GitHub Copilot authentication exclusively on the Windows PC server, supporting VS Code's existing Copilot login via `vscode.lm` as the primary backend (with optional `GitHub.Copilot.SDK` fallback).
 - Execute every file operation and shell command locally on the device running the CLI.
 - Build both server and CLI in .NET 10, sharing strongly typed contracts and applying the Repository Pattern for state persistence.
+- Externalize every host, port, TLS, provider, timeout, and limit setting into `appsettings.json` (bound via `IOptions<T>`) with zero hardcoded hostnames or secrets.
 - Distribute the laptop CLI as a single self-contained executable with no .NET SDK prerequisite on the client machine.
 
 ### Non-Goals
@@ -27,16 +28,19 @@ Run a personal AI chat and coding agent CLI on a laptop while delegating LLM acc
 - Executing agent tools on the PC server's own filesystem or shell.
 
 ### Anti-Goals
-- Using unofficial OAuth token scrapers or reverse-engineered Copilot proxies instead of the official `GitHub.Copilot.SDK`.
+- Hardcoding corporate hostnames, IP addresses, ports, or API keys in source code or committed configuration files.
+- Scraping or decrypting VS Code or Visual Studio token storage instead of using official APIs (`vscode.lm` or `GitHub.Copilot.SDK`).
 - Letting the model bypass workspace boundaries on the laptop or touch files on the PC server.
 - Shipping a flat, tightly coupled server where SignalR hubs directly read or write SQLite or JSON files.
 
 ## Constraints
 
-- Server host: Windows PC with .NET 10 (`10.0.404`), running continuously as a Windows Service.
-- LLM backend: Official `GitHub.Copilot.SDK` backed by the official GitHub Copilot CLI runtime (installed and logged in on the PC).
-- Transport network: Private encrypted mesh (Tailscale WireGuard). No public port forwarding.
-- Compliance: Strictly personal use by the subscription holder under GitHub Copilot Terms of Service.
+- Server host: Windows PC with .NET 10 (`10.0.404`), running continuously.
+- LLM backend: Pluggable `ILlmProvider` supporting:
+  - `VsCodeLmBridgeProvider` (default when Copilot is signed in only inside VS Code; uses official `vscode.lm` API through a thin localhost-only VS Code extension).
+  - `CopilotSdkLlmProvider` (optional headless mode using official `GitHub.Copilot.SDK` when GitHub Copilot CLI login is active).
+- Transport network: Private LAN, corporate VPN, or Tailscale mesh over HTTPS/TLS. No public port forwarding.
+- Compliance: Strictly personal use by the subscription holder under GitHub Copilot Terms of Service and applicable IT policies.
 
 ## Module Map (Read on Demand)
 
@@ -45,20 +49,21 @@ Run a personal AI chat and coding agent CLI on a laptop while delegating LLM acc
 | System Topology | [01-system-topology.md](./01-system-topology.md) | Reviewing split-brain boundaries, communication alternatives, and .NET solution layout. |
 | Repository Layer | [02-repository-layer.md](./02-repository-layer.md) | Designing or implementing domain entities, repository interfaces, SQLite/JSON storage, and DI wiring. |
 | SignalR Protocol | [03-signalr-protocol.md](./03-signalr-protocol.md) | Implementing Hub methods, streaming deltas, server-to-client tool RPC, and reconnection handling. |
-| Copilot SDK & Tools | [04-copilot-sdk-and-tools.md](./04-copilot-sdk-and-tools.md) | Configuring `GitHub.Copilot.SDK`, `AvailableTools` isolation, `AIFunctionFactory` proxies, and local laptop tools. |
-| Security & Guardrails | [05-security-and-guardrails.md](./05-security-and-guardrails.md) | Implementing API key auth, Tailscale binding, `WorkspaceGuard`, permission tiers, and command denylists. |
-| Operations & Roadmap | [06-operations-and-roadmap.md](./06-operations-and-roadmap.md) | Deploying the Windows Service, configuring health checks, packaging the CLI, or planning implementation phases. |
+| LLM Providers & Tools | [04-copilot-sdk-and-tools.md](./04-copilot-sdk-and-tools.md) | Implementing `ILlmProvider` (`VsCodeLmBridgeProvider` and `CopilotSdkLlmProvider`), tool proxying, and local laptop tools. |
+| Security & Guardrails | [05-security-and-guardrails.md](./05-security-and-guardrails.md) | Implementing HTTPS/TLS, certificate pinning, API key auth, `WorkspaceGuard`, permission tiers, and command denylists. |
+| Operations & Roadmap | [06-operations-and-roadmap.md](./06-operations-and-roadmap.md) | Hosting via Task Scheduler (with VS Code) or Windows Service, health checks, single-file CLI builds, and roadmap phases. |
+| Configuration Schema | [07-configuration-schema.md](./07-configuration-schema.md) | Defining `appsettings.json`, `IOptions<T>` bindings, environment variable overrides, and `profiles.json`. |
 
 ## Core Architectural Decisions
 
 Every major choice below carries its single-line reason:
 
 1. **Runtime (.NET 10 across server, CLI, and shared library):** One language lets server and client share exact SignalR DTOs and compile the CLI into a single self-contained binary.
-2. **Transport (ASP.NET Core SignalR over WebSocket):** SignalR natively supports server-to-client RPC with return values (`InvokeAsync<T>`), which removes manual correlation plumbing for remote tool execution.
-3. **LLM Integration (Official `GitHub.Copilot.SDK` + `Microsoft.Extensions.AI`):** Keeps the project aligned with GitHub Copilot Terms of Service and integrates directly with `AIFunctionFactory`.
-4. **Persistence Abstraction (Repository Pattern):** Isolates SignalR hubs, Copilot session orchestration, and CLI handlers from storage engines so SQLite, JSON files, or in-memory test fakes swap without touching business logic.
-5. **Network Boundary (Tailscale private IP binding):** Avoids exposing a personal Copilot gateway to the public internet while keeping WireGuard encryption automatic.
-6. **Tool Isolation (`AvailableTools` allowlist on the PC):** Guarantees Copilot CLI on the PC never runs built-in file or shell tools against the host machine.
+2. **Transport (ASP.NET Core SignalR over WebSocket/HTTPS):** SignalR natively supports server-to-client RPC with return values (`InvokeAsync<T>`), removing manual correlation plumbing for remote tool execution.
+3. **Pluggable LLM Abstraction (`ILlmProvider`):** Allows switching between `VsCodeLmBridgeProvider` (uses existing VS Code Copilot login via `vscode.lm`) and `CopilotSdkLlmProvider` (`GitHub.Copilot.SDK`) via `appsettings.json` without changing hubs, repositories, or the CLI.
+4. **Persistence Abstraction (Repository Pattern):** Isolates SignalR hubs, orchestration, and CLI handlers from storage engines so SQLite, JSON files, or in-memory test fakes swap without touching business logic.
+5. **Externalized Configuration (`appsettings.json` + `IOptions<T>`):** Keeps hostnames, ports, TLS certificates, provider selection, timeouts, and limits configurable per environment with zero hardcoded values.
+6. **Tool Isolation (Explicit allowlist on the PC):** Guarantees the PC server never runs built-in file or shell tools against the host machine.
 
 ## Left to the Builder
 

@@ -1,0 +1,144 @@
+---
+name: configuration-schema
+scope: configuration-and-options
+read_when: Defining appsettings.json, strongly typed IOptions<T> classes, environment overrides, or laptop CLI profile settings.
+depends_on: [ARCHITECTURE.md, 01-system-topology.md, 05-security-and-guardrails.md]
+---
+
+# 07. Configuration Schema (`appsettings.json` & `profiles.json`)
+
+Every operational parameter (hostname, port, TLS certificate, active LLM provider, SignalR limits, timeouts, and database paths) is externalized into `appsettings.json` and bound via .NET `IOptions<T>` with startup validation (`ValidateDataAnnotations().ValidateOnStart()`). No hostname, IP address, or secret is hardcoded in source code.
+
+## Configuration Precedence (Lowest to Highest)
+
+1. `appsettings.json` (committed template with safe defaults and placeholders).
+2. `appsettings.{Environment}.json` (e.g., `appsettings.Production.json`).
+3. `appsettings.Local.json` (**gitignored**; holds machine-specific hostname, port, cert path, and local overrides).
+4. Environment variables prefixed with `COPILOT_AGENT__` (double underscore maps nested sections, e.g., `COPILOT_AGENT__Server__Host`).
+
+Secrets (API keys, bridge shared secrets, certificate passwords) are referenced by environment variable name in `appsettings.json` and never stored as plaintext values in committed files.
+
+## Server Configuration (`Agent.Server/appsettings.json`)
+
+```json
+{
+  "Server": {
+    "Host": "127.0.0.1",
+    "Port": 5150,
+    "HubPath": "/agent-hub",
+    "UseHttps": true,
+    "Tls": {
+      "CertificatePath": "",
+      "CertificatePasswordEnvVar": "COPILOT_AGENT_CERT_PASSWORD"
+    },
+    "MaxConcurrentSessions": 3,
+    "SessionIdleTimeoutMinutes": 5,
+    "CleanupIntervalSeconds": 60
+  },
+  "SignalR": {
+    "MaximumReceiveMessageSizeBytes": 2097152,
+    "ClientTimeoutSeconds": 180,
+    "KeepAliveIntervalSeconds": 15,
+    "MaximumParallelInvocationsPerClient": 4
+  },
+  "Auth": {
+    "HeaderName": "Authorization",
+    "Scheme": "Bearer",
+    "ApiKeyEnvVar": "COPILOT_AGENT_API_KEY"
+  },
+  "Persistence": {
+    "SqlitePath": "%ProgramData%\\CopilotRemoteAgent\\agent.db",
+    "EnableWal": true,
+    "MaxHistoryMessagesPerSession": 100
+  },
+  "LlmProvider": {
+    "ActiveProvider": "VsCodeBridge",
+    "DefaultModel": "gpt-4.1",
+    "VsCodeBridge": {
+      "BaseUrl": "http://127.0.0.1:5155",
+      "SharedSecretEnvVar": "COPILOT_BRIDGE_SECRET",
+      "RequestTimeoutSeconds": 120,
+      "Vendor": "copilot"
+    },
+    "CopilotSdk": {
+      "CliPath": "",
+      "StartupTimeoutSeconds": 30
+    }
+  },
+  "Logging": {
+    "MinimumLevel": "Information",
+    "LogDirectory": "%ProgramData%\\CopilotRemoteAgent\\logs",
+    "RetentionDays": 14
+  }
+}
+```
+
+### Example Machine Override (`Agent.Server/appsettings.Local.json` - Gitignored)
+
+```json
+{
+  "Server": {
+    "Host": "<your-pc-hostname-or-ip>",
+    "Port": 5150,
+    "UseHttps": true,
+    "Tls": {
+      "CertificatePath": "C:\\Certs\\copilot-agent.pfx"
+    }
+  },
+  "LlmProvider": {
+    "ActiveProvider": "VsCodeBridge"
+  }
+}
+```
+
+## Strongly Typed Options Binding (`Agent.Server/Program.cs`)
+
+```csharp
+builder.Configuration
+    .AddJsonFile("appsettings.json", optional: false, reloadOnChange: true)
+    .AddJsonFile($"appsettings.{builder.Environment.EnvironmentName}.json", optional: true, reloadOnChange: true)
+    .AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true)
+    .AddEnvironmentVariables(prefix: "COPILOT_AGENT__");
+
+builder.Services.AddOptions<ServerOptions>()
+    .BindConfiguration("Server")
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<SignalROptions>()
+    .BindConfiguration("SignalR")
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<LlmProviderOptions>()
+    .BindConfiguration("LlmProvider")
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+
+builder.Services.AddOptions<PersistenceOptions>()
+    .BindConfiguration("Persistence")
+    .ValidateDataAnnotations()
+    .ValidateOnStart();
+```
+
+## Laptop CLI Profile Configuration (`~/.config/copilot-remote-agent/profiles.json`)
+
+Managed by `IClientProfileRepository` (`JsonClientProfileRepository`). Switching between hosts or permission presets requires only switching `--profile <name>`.
+
+```json
+{
+  "defaultProfile": "work-pc",
+  "profiles": [
+    {
+      "profileName": "work-pc",
+      "serverUrl": "https://<server-host>:5150/agent-hub",
+      "apiKeyEnvVar": "COPILOT_AGENT_API_KEY",
+      "pinnedCertThumbprint": "<optional-sha256-thumbprint>",
+      "defaultModel": "gpt-4.1",
+      "permissionMode": "safe",
+      "commandTimeoutSeconds": 60,
+      "maxToolOutputBytes": 32768
+    }
+  ]
+}
+```
