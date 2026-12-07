@@ -29,7 +29,7 @@ Secrets (API keys, bridge shared secrets, certificate passwords) are referenced 
     "UseHttps": true,
     "Tls": {
       "CertificatePath": "",
-      "CertificatePasswordEnvVar": "COPILOT_AGENT_CERT_PASSWORD"
+      "CertificatePassword": ""
     },
     "MaxConcurrentSessions": 3,
     "SessionIdleTimeoutMinutes": 5,
@@ -42,9 +42,10 @@ Secrets (API keys, bridge shared secrets, certificate passwords) are referenced 
     "MaximumParallelInvocationsPerClient": 4
   },
   "Auth": {
+    "Enabled": false,
     "HeaderName": "Authorization",
     "Scheme": "Bearer",
-    "ApiKeyEnvVar": "COPILOT_AGENT_API_KEY"
+    "ApiKey": ""
   },
   "Persistence": {
     "SqlitePath": "%ProgramData%\\CopilotRemoteAgent\\agent.db",
@@ -56,7 +57,6 @@ Secrets (API keys, bridge shared secrets, certificate passwords) are referenced 
     "DefaultModel": "gpt-4.1",
     "VsCodeBridge": {
       "BaseUrl": "http://127.0.0.1:5155",
-      "SharedSecretEnvVar": "COPILOT_BRIDGE_SECRET",
       "RequestTimeoutSeconds": 120,
       "Vendor": "copilot"
     },
@@ -132,8 +132,8 @@ Managed by `IClientProfileRepository` (`JsonClientProfileRepository`). Switching
     {
       "profileName": "work-pc",
       "serverUrl": "https://<server-host>:5150/agent-hub",
-      "apiKeyEnvVar": "COPILOT_AGENT_API_KEY",
-      "pinnedCertThumbprint": "<optional-sha256-thumbprint>",
+      "apiKey": "",
+      "pinnedCertThumbprint": "<sha256-thumbprint-from-pc>",
       "defaultModel": "gpt-4.1",
       "permissionMode": "safe",
       "commandTimeoutSeconds": 60,
@@ -161,30 +161,25 @@ Only add a repo-root `nuget.config` (without embedded secrets) if building on a 
 
 If `src/Agent.VsCodeBridge` (TypeScript) also restores npm dependencies behind the same network, reuse your global `~/.npmrc` or add a project `.npmrc` pointing to the Artifactory npm virtual repository.
 
-## Quick Setup Script (Environment Variables & `appsettings.Local.json`)
+## Quick Setup: Self-Signed TLS Certificate & `appsettings.Local.json`
 
-Both `COPILOT_AGENT_API_KEY` and `COPILOT_BRIDGE_SECRET` are random secrets you generate yourself. Run once in PowerShell on the PC server:
-
-```powershell
-# 1. Generate random 32-byte secrets (user-defined)
-$apiKey = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-$bridgeSecret = [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
-
-# 2. Save as User environment variables on the PC
-[Environment]::SetEnvironmentVariable("COPILOT_AGENT_API_KEY", $apiKey, "User")
-[Environment]::SetEnvironmentVariable("COPILOT_BRIDGE_SECRET", $bridgeSecret, "User")
-
-# 3. Print API key once so you can copy it to the laptop
-Write-Output "Copy this COPILOT_AGENT_API_KEY to your laptop: $apiKey"
-```
-
-Then run once in PowerShell on the laptop (using the exact same `$apiKey` printed on the PC):
+Generate a self-signed `.pfx` certificate once in PowerShell on the PC (no Admin rights required):
 
 ```powershell
-[Environment]::SetEnvironmentVariable("COPILOT_AGENT_API_KEY", "<paste-api-key-from-pc>", "User")
+New-Item -ItemType Directory -Force -Path "C:\Certs" | Out-Null
+$cert = New-SelfSignedCertificate `
+    -DnsName "<your-pc-hostname>" `
+    -CertStoreLocation "Cert:\CurrentUser\My" `
+    -NotAfter (Get-Date).AddYears(2)
+
+$pw = ConvertTo-SecureString -String "<your-pfx-password>" -Force -AsPlainText
+Export-PfxCertificate -Cert $cert -FilePath "C:\Certs\copilot-agent.pfx" -Password $pw
+
+# Copy this SHA-256 thumbprint into profiles.json on the laptop
+Write-Output "SHA-256 Thumbprint: $($cert.GetCertHashString('SHA256'))"
 ```
 
-Finally, create `src/Agent.Server/appsettings.Local.json` (gitignored) on the PC with your machine's hostname and certificate path:
+Create `src/Agent.Server/appsettings.Local.json` (gitignored) on the PC:
 
 ```json
 {
@@ -193,8 +188,13 @@ Finally, create `src/Agent.Server/appsettings.Local.json` (gitignored) on the PC
     "Port": 5150,
     "UseHttps": true,
     "Tls": {
-      "CertificatePath": "C:\\Certs\\copilot-agent.pfx"
+      "CertificatePath": "C:\\Certs\\copilot-agent.pfx",
+      "CertificatePassword": "<your-pfx-password>"
     }
+  },
+  "Auth": {
+    "Enabled": false,
+    "ApiKey": ""
   },
   "LlmProvider": {
     "ActiveProvider": "VsCodeBridge",
@@ -202,3 +202,5 @@ Finally, create `src/Agent.Server/appsettings.Local.json` (gitignored) on the PC
   }
 }
 ```
+
+If you later want Bearer authentication on a shared LAN, set `"Enabled": true` and fill `"ApiKey"` in both `appsettings.Local.json` (PC) and `profiles.json` (laptop).

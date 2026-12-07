@@ -12,8 +12,8 @@ depends_on: [ARCHITECTURE.md, 02-repository-layer.md, 05-security-and-guardrails
 1. **Copilot Backend on PC (choose one via `appsettings.json`):**
    - **VS Code Bridge (`ActiveProvider = "VsCodeBridge"`):** VS Code installed and signed in to GitHub Copilot, plus `Agent.VsCodeBridge` extension installed.
    - **Copilot SDK (`ActiveProvider = "CopilotSdk"`):** GitHub Copilot CLI installed and signed in (`copilot` -> `/login`).
-2. **TLS Certificate & Firewall on PC:** Prepare an internal CA cert or self-signed `.pfx` certificate, place its path in `appsettings.Local.json`, and allow inbound traffic on `Server:Port` for Domain/Private firewall profiles.
-3. **Environment Secrets (User-Defined):** Generate your own random values for `COPILOT_AGENT_API_KEY` (same value on PC and laptop) and `COPILOT_BRIDGE_SECRET` (PC only). See the PowerShell setup snippet in [07-configuration-schema.md](./07-configuration-schema.md).
+2. **Self-Signed TLS Certificate & Firewall on PC:** Generate a self-signed `.pfx` certificate with PowerShell (see [07-configuration-schema.md](./07-configuration-schema.md)), set `Server:Tls:CertificatePath` in `appsettings.Local.json`, and allow inbound traffic on `Server:Port` for Domain/Private firewall profiles.
+3. **Optional API Key:** For single-user internal LAN use, set `Auth:Enabled` to `false` in `appsettings.Local.json` (or set `Auth:Enabled` to `true` with a simple `Auth:ApiKey` value in `appsettings.Local.json` and `profiles.json`). No separate environment variables are required.
 4. **NuGet Artifactory Feed:** Reuse the PC's existing global NuGet Artifactory configuration (`%APPDATA%\NuGet\NuGet.Config` or corporate credential provider) so `dotnet restore` works out of the box with no extra Artifactory environment variables. A repo-root `nuget.config` is optional and only needed on machines without global Artifactory setup.
 
 ## Hosting Modes on Windows PC
