@@ -64,49 +64,62 @@ Three transport designs were evaluated before selecting SignalR:
 
 SignalR was selected because a single persistent WSS connection carries both token streaming (`SendAsync`) and remote tool execution (`InvokeAsync<ToolCallResult>`) without custom correlation queues.
 
-## Layered Solution Layout (.NET 10 + Optional VS Code Bridge)
+## Layered Solution Layout (.NET 10 + VS Code Bridge)
 
-The solution separates domain contracts, application orchestration, infrastructure repositories, LLM providers, and delivery surfaces (SignalR Hub, CLI, and the thin VS Code Bridge extension).
+The solution separates domain contracts, wire DTOs, server infrastructure, lightweight client infrastructure, and delivery surfaces (SignalR Hub, single-file CLI, and the thin VS Code Bridge extension) so `Agent.Cli` never pulls server-only LLM SDK packages.
 
 ```text
 CopilotRemoteAgent/
 ├── CopilotRemoteAgent.slnx
-├── nuget.config                        # Artifactory NuGet v3 feed configuration (no embedded secrets)
+├── nuget.config                        # Optional Artifactory NuGet v3 feed config (only if global NuGet.Config is absent)
 ├── docs/
 │   └── architecture/
 ├── src/
-│   ├── Agent.Domain/                   # Entities, value objects, repository & LLM provider interfaces
+│   ├── Agent.Domain/                   # Zero external deps: entities, enums, tool definitions, repo & ILlmProvider interfaces
 │   │   ├── Entities/
 │   │   │   ├── AgentSession.cs
+│   │   │   ├── SessionStatus.cs
 │   │   │   ├── ConversationMessage.cs
-│   │   │   └── ClientProfile.cs
+│   │   │   ├── ClientProfile.cs
+│   │   │   ├── LocalSessionRecord.cs
+│   │   │   └── LocalSessionSummary.cs
+│   │   ├── Tools/
+│   │   │   ├── ToolNames.cs
+│   │   │   └── LlmToolDefinition.cs
 │   │   ├── Interfaces/
-│   │   │   └── ILlmProvider.cs
+│   │   │   └── ILlmProvider.cs         # Also holds LlmToolCall, LlmToolResult, LlmTurnRequest, LlmStreamChunk
 │   │   └── Repositories/
 │   │       ├── ISessionRepository.cs
 │   │       ├── IMessageRepository.cs
 │   │       ├── IClientProfileRepository.cs
 │   │       └── ILocalSessionRepository.cs
-│   ├── Agent.Shared/                   # SignalR contracts and wire DTOs shared by Server and CLI
-│   │   ├── Contracts/
-│   │   │   ├── IAgentClient.cs
-│   │   │   ├── IAgentServer.cs
-│   │   │   ├── ToolCallRequest.cs
-│   │   │   ├── ToolCallResult.cs
-│   │   │   └── SessionStartRequest.cs
-│   │   └── Constants/
-│   │       └── ToolNames.cs
-│   ├── Agent.Infrastructure/           # Concrete Repositories (In-Memory for Server, JSON for CLI) + LLM Providers
+│   ├── Agent.Shared/                   # SignalR hub contracts and wire DTOs shared by Server and CLI
+│   │   └── Contracts/
+│   │       ├── IAgentClient.cs
+│   │       ├── IAgentServer.cs
+│   │       ├── ChatHistoryItemDto.cs
+│   │       ├── SessionStartRequest.cs
+│   │       ├── SessionStartedDto.cs
+│   │       ├── TurnSummaryDto.cs
+│   │       ├── ToolCallRequest.cs
+│   │       └── ToolCallResult.cs
+│   ├── Agent.Infrastructure.Server/    # Server-only: IOptions<T>, In-Memory stores, ILlmProvider implementations
 │   │   ├── Configuration/
 │   │   │   ├── ServerOptions.cs
+│   │   │   ├── AuthOptions.cs
+│   │   │   ├── SignalROptions.cs
 │   │   │   ├── LlmProviderOptions.cs
-│   │   │   └── SignalROptions.cs
+│   │   │   ├── FileLoggingOptions.cs
+│   │   │   └── OptionsValidators.cs    # Recursive & cross-field IValidateOptions<T> validators
 │   │   ├── Llm/
 │   │   │   ├── VsCodeLmBridgeProvider.cs
 │   │   │   └── CopilotSdkLlmProvider.cs
 │   │   ├── Persistence/
 │   │   │   ├── InMemorySessionRepository.cs
-│   │   │   ├── InMemoryMessageRepository.cs
+│   │   │   └── InMemoryMessageRepository.cs
+│   │   └── DependencyInjection.cs
+│   ├── Agent.Infrastructure.Client/    # Lightweight CLI-only JSON persistence (no LLM SDK or ASP.NET refs)
+│   │   ├── Persistence/
 │   │   │   ├── JsonClientProfileRepository.cs
 │   │   │   └── JsonLocalSessionRepository.cs
 │   │   └── DependencyInjection.cs
@@ -120,14 +133,14 @@ CopilotRemoteAgent/
 │   │   │   └── AgentHub.cs
 │   │   ├── Application/
 │   │   │   ├── AgentOrchestrator.cs
-│   │   │   └── RemoteToolFactory.cs
+│   │   │   └── SessionCleanupWorker.cs
 │   │   └── Health/
 │   │       └── LlmProviderHealthCheck.cs
 │   ├── Agent.VsCodeBridge/             # Thin TypeScript VS Code extension (localhost-only bridge)
-│   │   ├── package.json
+│   │   ├── package.json                # Contributes agentBridge.authorize command & agentBridge.port setting
 │   │   └── src/
-│   │       └── extension.ts            # Exposes localhost HTTP/SSE wrapper over vscode.lm
-│   └── Agent.Cli/                      # .NET 10 Console App (Laptop)
+│   │       └── extension.ts            # Exposes 127.0.0.1 HTTP/SSE wrapper over vscode.lm
+│   └── Agent.Cli/                      # .NET 10 Console App (Laptop, single-file self-contained)
 │       ├── Program.cs
 │       ├── Connection/
 │       │   └── AgentHubClient.cs
@@ -144,7 +157,8 @@ CopilotRemoteAgent/
 │           └── ThemePalette.cs
 └── tests/
     ├── Agent.Domain.Tests/
-    ├── Agent.Infrastructure.Tests/
+    ├── Agent.Infrastructure.Server.Tests/
+    ├── Agent.Infrastructure.Client.Tests/
     ├── Agent.Server.Tests/
     └── Agent.Cli.Tests/
 ```
@@ -152,7 +166,8 @@ CopilotRemoteAgent/
 ## Dependency Direction Rules
 
 - `Agent.Domain` references nothing outside the .NET 10 BCL.
-- `Agent.Shared` holds only wire contracts and DTOs; it has no storage or LLM SDK dependencies.
-- `Agent.Infrastructure` implements `Agent.Domain` repository and `ILlmProvider` interfaces.
-- `Agent.Server` depends on `Agent.Domain`, `Agent.Shared`, and wires `Agent.Infrastructure` at `Program.cs` using `appsettings.json` options.
-- `Agent.Cli` depends on `Agent.Domain`, `Agent.Shared`, and `JsonClientProfileRepository` from `Agent.Infrastructure`.
+- `Agent.Shared` holds only wire contracts and DTOs; it has no storage, ASP.NET, or LLM SDK dependencies.
+- `Agent.Infrastructure.Server` references `Agent.Domain` only (never `Agent.Server` or `Agent.Shared`) and implements `ISessionRepository`, `IMessageRepository`, and `ILlmProvider`.
+- `Agent.Infrastructure.Client` references `Agent.Domain` only (zero LLM SDK or ASP.NET packages) and implements `IClientProfileRepository` and `ILocalSessionRepository`.
+- `Agent.Server` depends on `Agent.Domain`, `Agent.Shared`, and wires `Agent.Infrastructure.Server` in `Program.cs`.
+- `Agent.Cli` depends on `Agent.Domain`, `Agent.Shared`, and `Agent.Infrastructure.Client` (`JsonClientProfileRepository` and `JsonLocalSessionRepository`) — keeping single-file cross-platform binaries small and free of server SDKs.

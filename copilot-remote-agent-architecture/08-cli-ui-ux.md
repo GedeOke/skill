@@ -21,7 +21,7 @@ This module defines the terminal interface and interaction design for `Agent.Cli
 2. **Semantic ANSI 16-color palette instead of hardcoded hex/RGB:** Adapts automatically to both light and dark terminal themes (macOS Terminal, iTerm2, Windows Terminal) without unreadable contrast.
 3. **Plain text status prefixes (`[read]`, `[edit]`, `[run]`, `[blocked]`) instead of decorative emojis:** Renders identically across every terminal font and SSH/tmux session without column-width misalignment.
 4. **Unified diff preview before every file write/edit:** Gives the user exact line-level evidence before approving local filesystem changes.
-5. **Strict width wrapping at `Console.WindowWidth` (min 80 cols):** Prevents broken borders and horizontal overflow on narrow split-pane terminals.
+5. **Adaptive width wrapping (`Console.WindowWidth > 0 ? Math.Max(40, Console.WindowWidth) : 80`):** Adapts cleanly to narrow split-pane terminals without forcing 80-column overflow, falling back to 80 columns only when stdout is redirected.
 
 ## Terminal Layout Wireframes
 
@@ -47,49 +47,64 @@ whether `claims` is null.
 │ +44       var sub = claims.Subject;                                   │
 │  45       return !string.IsNullOrEmpty(sub);                          │
 └───────────────────────────────────────────────────────────────────────┘
-Action: [Y] Approve  [n] Deny  [a] Always allow edit_file (session) : y
+Action: [y] Approve  [N] Deny  [a] Always allow edit_file (session) : y
 
   [edit]   src/Auth/TokenService.cs (+2 / -1) ....................... 9ms
 
 ┌─ Approve run_command (dir: my-api) ───────────────────────────────────┐
 │  dotnet test --filter TokenServiceTests                               │
 └───────────────────────────────────────────────────────────────────────┘
-Action: [Y] Approve  [n] Deny  [a] Always allow run_command (session) : y
+Action: [y] Approve  [N] Deny : y
 
   [run]    dotnet test --filter TokenServiceTests (exit 0) .......... 2.1s
 
 All 4 TokenServiceTests pass after adding the null guard.
-(2.8s | 3 tools | Esc/Ctrl+C idle)
+(2.8s | 3 tools | Ctrl+C clear / Ctrl+D exit)
 
 > _
 ```
 
-### Approval Prompt Rules
-- Single-keystroke input (no need to type full words; pressing `Enter` defaults to `n` for destructive `run_command` and `Y` only if the user presses `y`).
-- Selecting `a` grants session-scoped approval for that tool category only (never persists across restarts, and never bypasses `WorkspaceGuard` or the destructive command denylist).
-- Pressing `Esc` or `Ctrl+C` denies the tool call and returns control to the prompt immediately.
+### Approval Prompt & Concurrency Rules
+- **Safe default (`[y/N]` / `[y/N/a]`):** Single-keystroke input where `Enter` defaults to **Deny (`N`)**; explicit `y` approves. In `safe` mode, `[a]` is offered only for `write_file` / `edit_file` (never for `run_command`), lasts for the current session only, and never bypasses `WorkspaceGuard` or the denylist.
+- **Serialized & cancellable input:** Guard all terminal output and approval prompts behind a `SemaphoreSlim(1, 1)` so parallel tool calls never interleave panels. Never call blocking `Console.ReadKey()` directly inside SignalR callbacks — poll `Console.KeyAvailable` with `Task.Delay(25, ct)` (honoring `CancellationToken` from `Ctrl+C`, `OnToolCancelledAsync`, or disconnect). Pressing `Esc` or `Ctrl+C` denies/cancels immediately.
+- **Non-interactive stdin (`Console.IsInputRedirected`):** Fail closed with `Decision = "denied_non_interactive"` whenever approval is needed, unless `--mode yolo` or `--yes` was explicitly passed.
+
+## CLI Commands & Flags (`System.CommandLine`)
+
+| Command / Option | Purpose |
+| :--- | :--- |
+| `cpa` | Launches interactive REPL in the current directory, restoring the workspace's latest saved session (`ILocalSessionRepository`). |
+| `cpa "<prompt>"` | Runs one-shot mode **ephemerally** (does not mutate saved workspace REPL sessions), prints the assistant answer to `stdout`, and exits with a deterministic exit code. Also supports reading prompt text from piped `stdin`. |
+| `cpa init` | Interactive wizard to create/update a profile in `<config-root>/profiles.json` (`serverUrl`, `pinnedCertThumbprints`, `apiKey`, `permissionMode`). |
+| `--profile <name>` | Selects a profile from `IClientProfileRepository` (defaults to `GetDefaultAsync()`). |
+| `--mode <safe\|strict\|yolo>` | Overrides the profile's `permissionMode` for this run. |
+| `--model <name>` | Overrides the profile's `defaultModel` for this run. |
+| `--plain` | Disables ANSI escape codes, box borders, and spinners (also auto-enabled when `Console.IsOutputRedirected`). |
+| `--verbose` | Prints full diagnostic exception traces and SignalR lifecycle details to `stderr`. |
+| `--allow-sensitive` | Explicit opt-in override permitting `WorkspaceGuard` access to sensitive filenames (e.g., `.env`). |
+| `--yes` | Auto-approves non-denylisted prompts during non-interactive one-shot runs. |
 
 ## Interactive Input & Slash Commands
 
 ### Input Capabilities (`PromptInputHandler.cs`)
-- **Command history:** `Up` / `Down` arrows cycle previous prompts (persisted locally in `~/.config/copilot-remote-agent/history.txt`, capped at 500 entries).
-- **Multi-line input:** End a line with `\` (or paste multi-line text) to submit multi-line prompts cleanly.
-- **`@file` mentions:** Typing `@` followed by a relative path resolves and validates the file via `WorkspaceGuard`, attaching its content as explicit context in the prompt payload.
+- **Command history:** `Up` / `Down` arrows cycle previous prompts (persisted locally in `<config-root>/history.txt`, capped at 500 entries, storing only raw unexpanded user prompts). Prefer adopting a lightweight .NET line-editor library (such as `PrettyPrompt` or `RadLine`) behind `PromptInputHandler.cs` rather than hand-rolling raw `Console.ReadKey` multi-line editing.
+- **Multi-line input & idle shortcuts:** End a line with `\` (or paste multi-line text) to submit multi-line prompts cleanly. At an idle prompt, `Ctrl+C` clears the current input buffer; double `Ctrl+C` or `Ctrl+D` exits cleanly via `EndSessionAsync`.
+- **`@file` mentions:** Match `@<path>` (or `@"<path with spaces>"`) only at start-of-line or after whitespace so emails (`dev@corp.com`), npm scopes (`@vscode/vsce`), and C# verbatim strings (`@"..."`) are ignored. Validate each resolved file through `WorkspaceGuard`, reject binary files, enforce per-file (32 KB) and total (128 KB) attachment caps, and keep raw prompt text separate from attached file content when saving `history.txt`.
 
 ### Built-In Slash Commands (`SlashCommandRouter.cs`)
 
 | Command | Action |
 | :--- | :--- |
 | `/help` | Lists all slash commands, keyboard shortcuts, and current profile info. |
-| `/model [name]` | Shows available models from the PC server (`ListModelsAsync`) or switches active model for the session. |
+| `/model [name]` | Shows available models from the PC server (`ListModelsAsync`) or switches active model via `IAgentServer.SetModelAsync(sessionId, model)`. |
 | `/mode [safe\|strict\|yolo]` | Switches local permission mode for the current session. |
 | `/status` | Displays server URL, SignalR connection state, active session ID, workspace root, and tool count. |
-| `/sessions` | Lists saved local sessions for the current workspace folder (`ILocalSessionRepository`) and lets the user resume one. |
-| `/new` | Starts a fresh local session for the current workspace folder while keeping previous sessions saved on disk. |
+| `/sessions` | Lists saved local sessions for the current workspace folder (`ILocalSessionRepository.ListForWorkspaceAsync`) and resumes the selected session. |
+| `/new` | Calls `EndSessionAsync` on the current server session and starts a fresh local session for the current workspace folder while keeping previous sessions saved on disk. |
 | `/clear` | Clears the terminal screen (keeps saved session history intact). |
 | `/history [n]` | Shows the last `n` turns from the active local session. |
-| `/profile [name]` | Lists profiles from `IClientProfileRepository` or reconnects using another profile. |
-| `/exit` | Closes the SignalR session cleanly and exits `Agent.Cli`. |
+| `/profile [name]` | Lists profiles from `IClientProfileRepository` or calls `EndSessionAsync` and reconnects using another profile. |
+| `/exit` | Closes the SignalR session cleanly via `EndSessionAsync` and exits `Agent.Cli`. |
 
 ## Required UI States
 
@@ -112,19 +127,25 @@ Error: Cannot reach https://<server-host>:5150/agent-hub (connection refused).
 Next: Verify Agent.Server is running on the PC and port 5150 is open on Domain/Private firewall.
 ```
 
-## Non-Interactive & Accessibility Modes
+## Non-Interactive, Piping, Accessibility & Exit Codes
 
-- **One-shot mode:** `cpa "explain Program.cs"` runs one turn, prints the response, and exits with code `0` (or non-zero on error/denied required tool).
-- **Plain / Piped mode (`--plain` or `Console.IsOutputRedirected`):** Automatically strips ANSI escape codes, borders, and spinners so output can be piped (`cpa "summarize diff" > summary.md`).
+- **Stream separation on redirected stdout (`cpa "summarize diff" > summary.md`):** When `Console.IsOutputRedirected` is `true`, route all UI chrome (header, spinners, tool status lines, approval prompts, turn footer, errors) to `stderr` so `stdout` contains strictly the assistant's clean text response.
+- **Plain mode (`--plain` or `Console.IsOutputRedirected`):** Automatically strips ANSI escape codes, borders, and spinners.
 - **`NO_COLOR` support:** Honors the standard `NO_COLOR` environment variable by disabling all foreground/background color codes while keeping structure and indentation intact.
 - **Keyboard-only operation:** Every feature (history, slash commands, approval choices, cancellation) works 100% via keyboard with zero mouse dependency.
+- **Deterministic Exit Codes (one-shot & fatal errors):**
+  - `0`: Success
+  - `1`: Runtime, network, auth, or provider error
+  - `2`: Invalid CLI arguments or missing/invalid profile configuration
+  - `3`: Tool call denied or blocked when required to complete the turn
+  - `130`: Cancelled by user (`Ctrl+C`)
 
 ## `Agent.Cli/UI` Module Breakdown
 
 | File | Responsibility |
 | :--- | :--- |
-| `TerminalRenderer.cs` | Coordinates session header, streaming Markdown output, tool status lines, spinners, and `--plain` / `NO_COLOR` fallback. |
-| `PromptInputHandler.cs` | Handles REPL input line, history navigation, multi-line input, and `@file` path expansion through `WorkspaceGuard`. |
+| `TerminalRenderer.cs` | Line-buffered incremental Markdown renderer that escapes all raw LLM deltas via `Markup.Escape(...)` before applying styles, tears down active `Spectre.Console` spinners before writing tokens or approval panels, serializes rendering via `SemaphoreSlim(1, 1)`, and routes chrome to `stderr` when stdout is redirected. |
+| `PromptInputHandler.cs` | Handles REPL input line (backed by `PrettyPrompt`/`RadLine`), history navigation, multi-line input, idle `Ctrl+C`/`Ctrl+D`, and boundary-aware `@file` path expansion through `WorkspaceGuard`. |
 | `DiffPreviewRenderer.cs` | Generates and formats unified line-numbered diffs for `edit_file` and new-file previews for `write_file`. |
 | `SlashCommandRouter.cs` | Parses and executes `/sessions`, `/new`, `/model`, `/mode`, `/status`, `/clear`, `/history`, `/profile`, `/help`, and `/exit`. |
 | `ThemePalette.cs` | Maps semantic UI roles (accent, added line, removed line, muted metadata, warning, error) to ANSI 16-color styles safe on light and dark terminals. |

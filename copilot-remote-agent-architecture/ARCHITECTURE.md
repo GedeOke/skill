@@ -62,8 +62,8 @@ Every major choice below carries its single-line reason:
 1. **Runtime (.NET 10 across server, CLI, and shared library):** One language lets server and client share exact SignalR DTOs and compile the CLI into a single self-contained binary.
 2. **Transport (ASP.NET Core SignalR over WebSocket/HTTPS):** SignalR natively supports server-to-client RPC with return values (`InvokeAsync<T>`), removing manual correlation plumbing for remote tool execution.
 3. **Pluggable LLM Abstraction (`ILlmProvider`):** Allows switching between `VsCodeLmBridgeProvider` (uses existing VS Code Copilot login via `vscode.lm`) and `CopilotSdkLlmProvider` (`GitHub.Copilot.SDK`) via `appsettings.json` without changing hubs, repositories, or the CLI.
-4. **State Abstraction (In-Memory & JSON Repository Pattern):** Keeps SignalR hubs, orchestration, and CLI handlers decoupled from storage details with zero SQL/database overhead, while allowing future storage backends to swap in via DI without changing business logic.
-5. **Externalized Configuration (`appsettings.json` + `IOptions<T>`):** Keeps hostnames, ports, TLS certificates, provider selection, timeouts, and limits configurable per environment with zero hardcoded values.
+4. **State Abstraction (In-Memory & JSON Repository Pattern):** Keeps SignalR hubs, orchestration, and CLI handlers decoupled from storage details with zero SQL/database overhead, splitting client JSON persistence (`Agent.Infrastructure.Client`) from server LLM/in-memory infrastructure (`Agent.Infrastructure.Server`) so the single-file CLI never bundles server SDKs.
+5. **Externalized Configuration (`appsettings.json` + `IOptions<T>`):** Keeps hostnames, ports, TLS certificates, auth keys, provider selection, timeouts, and limits configurable per environment via `appsettings.Local.json` and `COPILOT_AGENT__*` overrides with recursive startup validation and zero hardcoded values.
 6. **Tool Isolation (Explicit allowlist on the PC):** Guarantees the PC server never runs built-in file or shell tools against the host machine.
 
 ## Left to the Builder

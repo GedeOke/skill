@@ -59,6 +59,7 @@ public interface IAgentServer
     Task<SessionStartedDto> StartSessionAsync(SessionStartRequest request);
     Task SendPromptAsync(Guid sessionId, string prompt);
     Task CancelTurnAsync(Guid sessionId);
+    Task SetModelAsync(Guid sessionId, string model);
     Task<IReadOnlyList<string>> ListModelsAsync();
     Task EndSessionAsync(Guid sessionId);
 }
@@ -74,7 +75,12 @@ public interface IAgentClient
     Task OnTurnCompleteAsync(TurnSummaryDto summary);
     Task OnErrorAsync(string code, string message);
 
-    // Bi-directional RPC: PC Server awaits local execution result from Laptop CLI
+    // Explicit wire notification because SignalR does not propagate ExecuteToolAsync's CancellationToken to the client.
+    Task OnToolCancelledAsync(string callId);
+
+    // Bi-directional RPC: PC Server awaits local execution result from Laptop CLI.
+    // Note: The CancellationToken cancels the server's await only; on Agent.Cli, register
+    // HubConnection.On<ToolCallRequest, Task<ToolCallResult>>("ExecuteToolAsync", ...) and offload async work.
     Task<ToolCallResult> ExecuteToolAsync(ToolCallRequest request, CancellationToken ct);
 }
 ```
@@ -82,7 +88,7 @@ public interface IAgentClient
 ## Wire DTOs
 
 ```csharp
-public sealed record ChatHistoryItemDto(string Role, string Content);
+public sealed record ChatHistoryItemDto(string Role, string Content); // "user" or "assistant"
 
 public sealed record SessionStartRequest(
     string ClientMachineName,
@@ -93,30 +99,53 @@ public sealed record SessionStartRequest(
     Guid? ResumeSessionId,
     IReadOnlyList<ChatHistoryItemDto>? InitialHistory = null);
 
+public sealed record SessionStartedDto(
+    Guid SessionId,
+    string Model,
+    bool ResumedFromServerMemory,
+    int RestoredMessageCount);
+
+public sealed record TurnSummaryDto(
+    Guid SessionId,
+    Guid TurnId,
+    int ToolCallCount,
+    long DurationMs,
+    bool WasCancelled);
+
 public sealed record ToolCallRequest(
-    Guid CallId,
+    string CallId,          // Opaque LLM provider call ID (e.g., "call_abc123"), NOT Guid
     string ToolName,
     string ArgumentsJson);
 
 public sealed record ToolCallResult(
-    Guid CallId,
+    string CallId,
     bool Succeeded,
-    string Decision,
+    string Decision,        // "approved", "auto_approved", "denied", "denied_non_interactive", "blocked", "cancelled"
     string Output,
     string? ErrorMessage,
     int DurationMs);
 ```
 
-## Hub Configuration Requirements
+## Hub & Client Configuration Requirements
 
-Configure SignalR on `Agent.Server` (`Program.cs`) for long-running agent turns and large file payloads:
+Configure SignalR on both `Agent.Server` (`Program.cs`) and `Agent.Cli` (`AgentHubClient.cs`) for long-running agent turns and large file payloads:
 
 - `MaximumReceiveMessageSize`: raise from the default 32 KB to `2 * 1024 * 1024` (2 MB) so `read_file` and command outputs pass cleanly without dropping the connection.
-- `ClientTimeoutInterval`: set to `TimeSpan.FromMinutes(3)` and `KeepAliveInterval` to `TimeSpan.FromSeconds(15)` so waiting for a human approval prompt `[Y/n]` on the laptop does not trigger a false disconnect.
-- `MaximumParallelInvocationsPerClient`: set to `4` (must be `> 1`). Because `AgentHub` instances are transient per invocation, `AgentOrchestrator` injects `IHubContext<AgentHub, IAgentClient>` to call `Clients.Client(connectionId).ExecuteToolAsync(req, ct)` and relies on `MaximumParallelInvocationsPerClient > 1` so client results and `CancelTurnAsync` never deadlock while `SendPromptAsync` is in flight.
+- `ClientTimeoutInterval` (server) & `HubConnection.ServerTimeout` (client): set both to `TimeSpan.FromMinutes(3)` and `KeepAliveInterval` to `TimeSpan.FromSeconds(15)` so waiting for a human approval prompt `[y/N]` on the laptop does not trigger a false disconnect.
+- `MaximumParallelInvocationsPerClient`: set to `4` (must be `> 1`). Because `AgentHub` instances are transient per invocation, `AgentOrchestrator` (Singleton) injects `IHubContext<AgentHub, IAgentClient>` to call `Clients.Client(connectionId).ExecuteToolAsync(req, ct)` and relies on `MaximumParallelInvocationsPerClient > 1` so client results and `CancelTurnAsync` never deadlock while `SendPromptAsync` is in flight.
+- **Non-blocking client handler:** On `Agent.Cli`, `HubConnection.On<ToolCallRequest, Task<ToolCallResult>>("ExecuteToolAsync", ...)` must never block synchronously on the SignalR receive loop (e.g., never call blocking `Console.ReadKey()` inline); offload prompt/process work asynchronously so keep-alive frames and `OnToolCancelledAsync` continue arriving.
+
+## Session Ownership, Turn Concurrency & Local Sync
+
+1. **Ownership check:** Every session-scoped `AgentHub` method (`SendPromptAsync`, `CancelTurnAsync`, `SetModelAsync`, `EndSessionAsync`) must verify `session.ConnectionId == Context.ConnectionId` before delegating to `AgentOrchestrator`.
+2. **Single active turn per session:** `AgentOrchestrator` guards each `sessionId` with a per-session lock (`SemaphoreSlim(1, 1)` or active-turn flag). Concurrent `SendPromptAsync` calls on the same session are rejected immediately with `OnErrorAsync("TurnInProgress", ...)`.
+3. **Fault semantics:** `SendPromptAsync` awaits turn completion and reports domain/provider errors via `OnErrorAsync(code, message)` without throwing unhandled `HubException`s.
+4. **Local session persistence (`Agent.Cli`):** In REPL mode, `Agent.Cli` persists the user prompt to `ILocalSessionRepository` upon submission and saves the completed assistant reply upon `OnTurnCompleteAsync` (or marks partial/cancelled turns cleanly). One-shot mode (`cpa "..."`) runs ephemerally by default without mutating saved workspace REPL sessions.
 
 ## Disconnect, Reconnect, and Cancellation
 
-1. **Client-initiated cancellation (`Ctrl+C`):** `Agent.Cli` calls `CancelTurnAsync(sessionId)`. `AgentOrchestrator` cancels the per-turn `CancellationTokenSource`, aborts any pending `ExecuteToolAsync` invocation, and notifies Copilot SDK to stop generation.
-2. **Transient network drop:** `HubConnectionBuilder.WithAutomaticReconnect()` reconnects automatically and calls `StartSessionAsync` with `ResumeSessionId`. `AgentOrchestrator` looks up the session via `ISessionRepository`, rebinds the new `ConnectionId`, and resumes the existing Copilot session if still within the grace period.
-3. **Permanent disconnect:** `AgentHub.OnDisconnectedAsync` marks the session as `Disconnected` in `ISessionRepository` and starts a 5-minute grace window. If the laptop does not reconnect within 5 minutes, a background cleanup worker disposes the `CopilotSession` and marks it `Closed`.
+1. **Client-initiated cancellation (`Ctrl+C`):** `Agent.Cli` immediately cancels its local per-turn `CancellationTokenSource` (killing any running child process and aborting any pending `[y/N]` approval prompt) and invokes `CancelTurnAsync(sessionId)`. `AgentOrchestrator` cancels the server's per-turn `CancellationTokenSource`, emits `OnToolCancelledAsync(callId)` for any in-flight tool call, and aborts `ILlmProvider.StreamTurnAsync`.
+2. **Transient network drop & cold restore (`InitialHistory`):** `HubConnectionBuilder.WithAutomaticReconnect()` reconnects and calls `StartSessionAsync` with `ResumeSessionId` and tail-truncated `InitialHistory` (capped at `MaxHistoryMessagesPerSession` and `<= 512 KB` JSON to stay safely under the 2 MB SignalR limit):
+   - **Warm reconnect (session still in server RAM, not `Closed`):** `AgentOrchestrator` atomically rebinds `ConnectionId`, sets `Status = Active`, clears `DisconnectedAt`, and **ignores** `InitialHistory` (avoiding duplicate messages).
+   - **Cold restore (server restarted, grace period expired, or older session chosen via `/sessions`):** `AgentOrchestrator` creates a new in-memory session preserving `ResumeSessionId ?? Guid.NewGuid()`, seeds `IMessageRepository` via `SeedIfEmptyAsync`, and lets `ILlmProvider` re-hydrate context on the next turn.
+3. **Permanent disconnect & grace window:** `AgentHub.OnDisconnectedAsync` immediately cancels any in-flight turn for that connection (without persisting an incomplete assistant reply), updates `Status = SessionStatus.Disconnected`, and sets `DisconnectedAt = DateTimeOffset.UtcNow`. `SessionCleanupWorker` only removes `Disconnected` sessions whose `DisconnectedAt` is older than `Server:SessionIdleTimeoutMinutes` (5m) — live `Active` sessions are never evicted during user think-time — calling `ILlmProvider.EndSessionAsync(sessionId)` and clearing `IMessageRepository`.
